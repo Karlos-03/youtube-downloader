@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: youtube-downloader-backend
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    numInstances: 1
+    autoDeployTrigger: "off"
+    envVars:
+      - key: CORS_ORIGINS
+        sync: false
+      - key: DOWNLOAD_WORKERS
+        value: "1"
+      - key: MAX_PENDING_TASKS
+        value: "2"
+      - key: MAX_VIDEO_HEIGHT
+        value: "720"
