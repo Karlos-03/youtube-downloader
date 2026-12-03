@@ -1,22 +1,33 @@
-# 1. Usar una imagen base de Python ligera
-FROM python:3.9-slim
+FROM node:24.23.0-trixie-slim AS frontend
+WORKDIR /build
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY frontend/index.html frontend/vite.config.js frontend/svelte.config.js ./
+COPY frontend/src/ ./src/
+COPY frontend/public/ ./public/
+ENV VITE_API_BASE_URL=/api
+RUN npm run build
 
-# 2. Instalar FFmpeg (esto es lo que nos faltaba en Render)
+FROM python:3.14.10-slim-trixie
+
 RUN apt-get update && \
-    apt-get install -y ffmpeg && \
+    apt-get install -y --no-install-recommends ffmpeg libatomic1 && \
     rm -rf /var/lib/apt/lists/*
+COPY --from=frontend /usr/local/bin/node /usr/local/bin/node
 
-# 3. Crear carpeta de trabajo
 WORKDIR /app
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 DOWNLOAD_DIR=/app/downloads PRIVATE_ACCESS_REQUIRED=1
 
-# 4. Copiar los archivos del proyecto al servidor
-COPY . .
+COPY backend/requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt && python -m pip check
+COPY backend/app.py backend/media.py backend/preview.py backend/private_access.py backend/tasks.py backend/worker.py ./
+COPY --from=frontend /build/dist/ ./frontend/
 
-# 5. Instalar las librerías de Python
-RUN pip install --no-cache-dir -r requirements.txt
+RUN useradd --system --user-group --no-create-home downloader && \
+    install -d -o downloader -g downloader /app/downloads
+USER downloader
+RUN python -c 'from media import missing_tools; missing = missing_tools(); missing and exit("Dependencias multimedia incompatibles: " + ", ".join(missing))'
 
-# 6. Crear la carpeta de descargas por si acaso
-RUN mkdir -p downloads
-
-# 7. Comando para iniciar el servidor (Usamos Gunicorn en lugar de py app.py)
-CMD gunicorn --bind 0.0.0.0:$PORT app:app
+EXPOSE 10000
+# El registro en memoria se comparte entre los hilos de un solo proceso.
+CMD ["sh", "-c", "exec gunicorn --bind 0.0.0.0:${PORT:-10000} --workers 1 --worker-class gthread --threads 4 app:app"]

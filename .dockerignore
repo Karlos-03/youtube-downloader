@@ -1,0 +1,15 @@
+.git
+.tools
+.local
+**/.venv
+**/node_modules
+**/__pycache__
+**/.env*
+**/*.pem
+**/*.key
+**/*.pfx
+**/*.log
+**/downloads
+frontend/dist
+frontend/test-results
+frontend/playwright-report

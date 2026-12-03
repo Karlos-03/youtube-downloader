@@ -1,275 +1,463 @@
 <script>
   import { onDestroy } from 'svelte';
+  import Icon from './lib/Icon.svelte';
+  import './studio.css';
 
-  let youtubeUrl = '';
-  let selectedFormat = 'mp3';
-  let taskStatus = null; 
-  let taskId = '';
-  let pollingInterval = null;
+  const apiBase = (import.meta.env.VITE_API_BASE_URL?.trim() || '/api').replace(/\/+$/, '');
+  const maxUrlLength = 2048;
+  const formats = [
+    { id: 'mp3', label: 'MP3', detail: 'Audio universal', icon: 'headphones' },
+    { id: 'm4a', label: 'M4A', detail: 'Audio AAC', icon: 'wave' },
+    { id: 'mp4', label: 'MP4', detail: 'Video y audio', icon: 'video' },
+  ];
+  const shortHosts = new Set(['youtu.be', 'www.youtu.be']);
+  const youtubeHosts = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com',
+    'youtube-nocookie.com', 'www.youtube-nocookie.com', ...shortHosts]);
+  const defaultQualities = {
+    mp3: [320, 256, 192, 128].map(value => ({ value, label: `${value} kbps` })),
+    m4a: [{ value: null, label: 'AAC automático' }],
+    mp4: [{ value: null, label: 'Mejor calidad disponible' }],
+  };
+  const numberFormat = new Intl.NumberFormat('es', { maximumFractionDigits: 1 });
+  const statusMessages = {
+    pendiente: 'Preparando…',
+    iniciando: 'Preparando…',
+    descargando: 'Descargando...',
+    procesando: 'Convirtiendo el archivo...',
+    finalizando: 'Finalizando…',
+    cancelando: 'Cancelando…',
+    cancelado: 'Procesamiento cancelado',
+    completado: '¡Listo!',
+    error: 'Error',
+  };
 
-// ✅ ASÍ DEBE QUEDAR:
-const API_BASE_URL = 'https://karlos-api.onrender.com/api';
+  let youtubeUrl = $state('');
+  let selectedFormat = $state('mp3');
+  let taskStatus = $state(null);
+  let taskId = $state('');
+  let busy = $state(false);
+  let cancelPending = $state(false);
+  let cancelError = $state('');
+  let fileError = $state('');
+  let previewState = $state(null);
+  let chosenQuality = $state(null);
+  let videoId = $derived(parseVideoId(youtubeUrl));
+  let currentPreview = $derived(previewState?.id === videoId ? previewState : null);
+  let preview = $derived(currentPreview?.data);
+  let qualities = $derived(preview?.qualities?.[selectedFormat] ?? defaultQualities[selectedFormat]);
+  let quality = $derived((chosenQuality?.id === videoId && chosenQuality?.format === selectedFormat
+    ? qualities.find(option => option.value === chosenQuality.value) : null) ?? qualities[0]);
+  let activeRequest = null;
+  let fileRequest = null;
+  let downloadFrame;
+  let pollTimer;
+  let progress = $derived.by(() => {
+    if (taskStatus?.status === 'completado') return 100;
+    const transfer = taskStatus?.transfer;
+    if (transfer?.downloaded_bytes == null || !(transfer.total_bytes > 0)) return undefined;
+    return Math.min(100, Math.round(100 * transfer.downloaded_bytes / transfer.total_bytes));
+  });
 
-  async function startDownload() {
-    if (!youtubeUrl || !youtubeUrl.trim()) return;
+  function parseVideoId(value) {
+    const link = value.trim();
+    const host = /^https?:\/\/([a-z0-9.-]+)(?=[/?#]|$)/i.exec(link)?.[1].toLowerCase();
+    if (!youtubeHosts.has(host) || /\s/.test(link)) return null;
+    let url;
+    try { url = new URL(link); } catch { return null; }
+    const path = url.pathname.replace(/^\/+|\/+$/g, '').split('/');
+    let id;
+    if (shortHosts.has(host) && path.length === 1) id = path[0];
+    else if (path.length === 1 && path[0] === 'watch' && !host.endsWith('youtube-nocookie.com')) {
+      const ids = url.searchParams.getAll('v');
+      if (ids.length === 1) id = ids[0];
+    } else if (path.length === 2 && ['shorts', 'live', 'embed', 'v'].includes(path[0])) id = path[1];
+    return id && /^[\w-]{11}$/.test(id) ? id : null;
+  }
 
+  $effect(() => {
+    const id = videoId;
+    if (!id) {
+      previewState = null;
+      return;
+    }
+    const controller = new AbortController();
+    let current = true;
+    previewState = { id, loading: true };
+    const timer = setTimeout(async () => {
+      const url = `https://www.youtube.com/watch?v=${id}`;
+      try {
+        const data = await fetchApi(`/preview?url=${encodeURIComponent(url)}`, controller);
+        if (current) previewState = { id, data };
+      } catch (error) {
+        if (current) previewState = { id, error: error.message, data: error.cause };
+      }
+    }, 350);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+      controller.abort();
+    };
+  });
+
+  function formatDuration(value) {
+    if (!(value > 0)) return 'No disponible';
+    const seconds = Math.round(value);
+    const parts = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60];
+    if (!parts[0]) parts.shift();
+    return parts.map((part, index) => index ? String(part).padStart(2, '0') : part).join(':');
+  }
+
+  function formatSize(bytes) {
+    if (!(bytes > 0)) return 'No disponible';
+    return bytes >= 1024 ** 2
+      ? `≈ ${numberFormat.format(bytes / 1024 ** 2)} MiB`
+      : `≈ ${numberFormat.format(bytes / 1024)} KiB`;
+  }
+
+  async function fetchApi(path, controller, options = {}) {
+    const timeout = setTimeout(() => controller.abort(), 35_000);
+    try {
+      const response = await fetch(`${apiBase}${path}`, { ...options, signal: controller.signal });
+      const data = options.method === 'HEAD' ? null : await response.json().catch(() => null);
+      if (!response.ok || (options.method !== 'HEAD' && !data)) {
+        const message = {
+          404: 'El archivo ha caducado o ya no está disponible. Inicia otra descarga.',
+          429: 'El servidor está ocupado. Inténtalo más tarde.',
+        }[response.status];
+        throw new Error(data?.error || message || 'El servidor no está disponible o devolvió una respuesta inesperada.', { cause: data });
+      }
+      return data;
+    } catch (error) {
+      if (controller.signal.aborted) throw new Error('El servidor tardó demasiado en responder. Inténtalo de nuevo.');
+      if (error instanceof TypeError) throw new Error('No se pudo conectar con el servidor. Revisa tu conexión.');
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  async function startDownload(event) {
+    event.preventDefault();
+    if (busy) return;
+    const url = youtubeUrl.trim();
+    if (!url) {
+      taskStatus = { status: 'error', error: 'Introduce el enlace de un video de YouTube.' };
+      return;
+    }
+
+    cancelRequests();
+    const controller = new AbortController();
+    activeRequest = controller;
+    busy = true;
+    cancelError = '';
+    fileError = '';
     taskStatus = { status: 'pendiente', progress: 0 };
     taskId = '';
-    clearIntervalIfExists();
-
+    const deadline = Date.now() + 25 * 60 * 1000;
     try {
-      const res = await fetch(`${API_BASE_URL}/start-download`, {
+      const data = await fetchApi('/start-download', controller, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: youtubeUrl.trim(), format: selectedFormat })
+        body: JSON.stringify({ url, format: selectedFormat, quality: quality?.value ?? null }),
       });
-
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Error al iniciar');
-
+      if (activeRequest !== controller) return;
+      if (typeof data.task_id !== 'string' || !data.task_id) throw new Error('El servidor no devolvió una tarea válida.');
       taskId = data.task_id;
-      pollStatus();
-      pollingInterval = setInterval(pollStatus, 1500);
-    } catch (e) {
-      taskStatus = { status: 'error', error: e.message };
+      await pollStatus(controller, taskId, deadline);
+    } catch (error) {
+      showError(controller, error);
     }
   }
 
-  async function pollStatus() {
-    if (!taskId) return;
+  async function pollStatus(controller, id, deadline) {
     try {
-      const res = await fetch(`${API_BASE_URL}/status/${taskId}`);
-      const data = await res.json();
-      
-      if (data.progress) data.progress = Number(data.progress).toFixed(0);
+      if (Date.now() >= deadline) throw new Error('La tarea demoró demasiado. Inténtalo de nuevo.');
+      const data = await fetchApi(`/status/${encodeURIComponent(id)}`, controller);
+      if (activeRequest !== controller) return;
+      if (!Object.hasOwn(statusMessages, data.status)) throw new Error('El servidor devolvió un estado desconocido.');
       taskStatus = data;
-
-      if (data.status === 'completado' || data.status === 'error') {
-        clearIntervalIfExists();
+      if (['completado', 'error', 'cancelado'].includes(data.status)) {
+        activeRequest = null;
+        busy = false;
+        if (data.status === 'completado') void requestFile(id);
+      } else {
+        pollTimer = setTimeout(() => pollStatus(controller, id, deadline), 1500);
       }
-    } catch (e) {
-      clearIntervalIfExists();
+    } catch (error) {
+      showError(controller, error);
     }
   }
 
-  function clearIntervalIfExists() {
-    if (pollingInterval) {
-      clearInterval(pollingInterval);
-      pollingInterval = null;
+  function showError(controller, error) {
+    if (activeRequest !== controller) return;
+    taskStatus = { status: 'error', error: error.message };
+    activeRequest = null;
+    busy = false;
+  }
+
+  function cancelRequests() {
+    clearTimeout(pollTimer);
+    activeRequest?.abort();
+    fileRequest?.abort();
+    activeRequest = null;
+    fileRequest = null;
+  }
+
+  function transferSize(bytes) {
+    return bytes >= 1_000_000
+      ? numberFormat.format(bytes / 1_000_000) + ' MB'
+      : numberFormat.format(bytes / 1000) + ' KB';
+  }
+
+  async function cancelTask() {
+    const id = taskId;
+    if (!id || cancelPending) return;
+    cancelPending = true;
+    cancelError = '';
+    const controller = new AbortController();
+    const previous = activeRequest;
+    clearTimeout(pollTimer);
+    activeRequest = controller;
+    previous?.abort();
+    try {
+      const data = await fetchApi('/cancel/' + encodeURIComponent(id), controller, { method: 'POST' });
+      if (activeRequest === controller && data.status === 'cancelando') {
+        taskStatus = { status: 'cancelando' };
+      }
+    } catch (error) {
+      if (activeRequest === controller) cancelError = error.message;
+    } finally {
+      cancelPending = false;
+      if (activeRequest === controller) {
+        const polling = new AbortController();
+        activeRequest = polling;
+        await pollStatus(polling, id, Date.now() + 25 * 60 * 1000);
+      }
     }
   }
 
-  onDestroy(() => clearIntervalIfExists());
-
-  function getDownloadLink() {
-    return taskId ? `${API_BASE_URL}/download/${taskId}` : '#';
+  function clearForm() {
+    cancelRequests();
+    youtubeUrl = '';
+    cancelError = '';
+    fileError = '';
+    chosenQuality = null;
+    taskStatus = null;
+    taskId = '';
+    busy = false;
   }
+
+  function downloadPath(id) {
+    return `/download/${encodeURIComponent(id)}`;
+  }
+
+  function downloadFile(event) {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    void requestFile(taskId);
+  }
+
+  async function requestFile(id) {
+    if (fileRequest || id !== taskId || taskStatus?.status !== 'completado') return;
+    fileError = '';
+    const controller = new AbortController();
+    fileRequest = controller;
+    const path = downloadPath(id);
+    try {
+      await fetchApi(path, controller, { method: 'HEAD', cache: 'no-store' });
+      if (fileRequest === controller) {
+        // Only the server's attachment response should trigger a save.
+        downloadFrame.src = apiBase + path;
+      }
+    } catch (error) {
+      if (fileRequest === controller) {
+        fileError = error.message;
+      }
+    } finally {
+      if (fileRequest === controller) fileRequest = null;
+    }
+  }
+
+  onDestroy(cancelRequests);
 </script>
 
-<main>
-  <div class="card">
-    <div class="header">
-      <div class="icon">🎵</div>
-      <h1>YouTube Downloader</h1>
-      <p>Descarga tus videos y música favorita</p>
-    </div>
+<iframe bind:this={downloadFrame} name="file-delivery" title="Entrega de archivos" hidden></iframe>
 
-    <form on:submit|preventDefault={startDownload} class="form">
-      <div class="input-group">
-        <label>Enlace del video</label>
-        <input type="text" bind:value={youtubeUrl} placeholder="Pega el link de YouTube aquí..." />
-      </div>
+<header class="site-header">
+  <div class="site-width header-inner">
+    <div class="brand"><span class="brand-mark"><Icon name="download" size={21} /></span> YouTube Downloader</div>
+    <p class="usage"><Icon name="shield" size={16} /> <span>Contenido autorizado</span></p>
+  </div>
+</header>
 
-      <div class="input-group">
-        <label>Formato</label>
-        <div class="select-wrapper">
-          <select bind:value={selectedFormat}>
-            <option value="mp3">🎧 Audio (MP3) - Compatible</option>
-            <option value="m4a">✨ Audio (M4A) - Mejor Calidad</option>
-            <option value="mp4">🎬 Video (MP4)</option>
-          </select>
+<main class="site-width">
+  <div class="intro">
+    <h1>Descarga video y audio</h1>
+    <p>Introduce un enlace de YouTube y elige cómo quieres guardar el archivo.</p>
+  </div>
+
+  <div class="workspace">
+    <form class="panel setup" onsubmit={startDownload}>
+      <section class="source">
+        <label for="video-url" class="field-label">Enlace del video</label>
+        <div class="url-field">
+          <Icon name="link" size={19} />
+          <input id="video-url" type="text" inputmode="url" autocomplete="off" spellcheck="false"
+            maxlength={maxUrlLength} bind:value={youtubeUrl} placeholder="https://www.youtube.com/watch?v=…" />
+        </div>
+      </section>
+
+      <div class="settings">
+        <fieldset>
+          <legend class="field-label">Formato</legend>
+          <div class="format-options">
+            {#each formats as format (format.id)}
+              <label class="format-option">
+                <input type="radio" name="format" value={format.id} aria-label={format.label} bind:group={selectedFormat} />
+                <span class="format-content">
+                  <span class="format-icon"><Icon name={format.icon} size={21} /></span>
+                  <span class="format-choice"><Icon name="check" size={11} /></span>
+                  <strong>{format.label}</strong>
+                  <span class="format-detail">{format.detail}</span>
+                </span>
+              </label>
+            {/each}
+          </div>
+        </fieldset>
+
+        <div class="quality">
+          <label for="download-quality" class="field-label">{selectedFormat === 'mp4' ? 'Resolución' : 'Calidad de audio'}</label>
+          <div class="select-field">
+            <select id="download-quality" value={String(quality?.value ?? '')} onchange={event => {
+              const value = event.currentTarget.value;
+              chosenQuality = { id: videoId, format: selectedFormat, value: value ? Number(value) : null };
+            }}>
+              {#each qualities as option (option.value)}
+                <option value={String(option.value ?? '')}>{option.label}</option>
+              {/each}
+            </select>
+            <span class="select-icon"><Icon name="chevron" size={17} /></span>
+          </div>
+          {#if selectedFormat === 'm4a'}
+            <p class="quality-note">Los perfiles indican un máximo. El resultado depende del bitrate de origen.</p>
+          {:else if selectedFormat === 'mp3'}
+            <p class="quality-note">La calidad está limitada por el audio de origen.</p>
+          {:else if quality?.value && !quality.verified}
+            <p class="quality-note">La salida puede ser menor. El servidor comprueba la pista al iniciar.</p>
+          {/if}
         </div>
       </div>
 
-      <div class="actions">
-        <button type="button" class="btn-secondary" on:click={() => { youtubeUrl=''; taskStatus=null; }}>
-          Limpiar
-        </button>
-        <button type="submit" class="btn-primary" disabled={taskStatus && ['pendiente', 'iniciando', 'descargando'].includes(taskStatus.status)}>
-          {taskStatus && taskStatus.status === 'descargando' ? 'Procesando...' : 'Descargar Ahora'}
-        </button>
+      <div class="form-end">
+        <p class="estimated-size" aria-live="polite"><span>Tamaño estimado</span><strong>{formatSize(quality?.estimated_bytes)}</strong></p>
+        <div class="actions">
+          <button type="button" class="button secondary" onclick={clearForm} disabled={cancelPending || taskStatus?.status === 'cancelando'}>Limpiar</button>
+          <button type="submit" class="button primary" disabled={busy}>
+            <Icon name="download" size={18} /> {busy ? 'Procesando...' : 'Descargar ahora'}
+          </button>
+        </div>
       </div>
     </form>
 
-    {#if taskStatus}
-      <div class="status-card {taskStatus.status}">
-        {#if taskStatus.status === 'error'}
-          <div class="error-msg">❌ {taskStatus.error}</div>
+    <div class="details">
+      <section class="panel preview-panel" aria-label="Información del video">
+        <h2><Icon name="video" size={19} /> Vista previa</h2>
+        {#if currentPreview?.loading}
+          <div class="preview-placeholder" role="status">
+            <span class="spinner" aria-hidden="true"></span>
+            <p>Cargando información del video…</p>
+          </div>
+        {:else if currentPreview?.error}
+          <div class="preview-placeholder" role="status">
+            <Icon name="alert" size={27} />
+            <p>{currentPreview.error}</p>
+          </div>
+        {:else if preview}
+          <div class="preview">
+            {#if preview.thumbnail_url}
+              <img class="thumbnail" src={preview.thumbnail_url} alt="" referrerpolicy="no-referrer" />
+            {:else}
+              <div class="thumbnail thumbnail-fallback"><Icon name="video" size={30} /></div>
+            {/if}
+            <div class="preview-info">
+              <h3>{preview.title || 'Título no disponible'}</h3>
+              <p>{preview.channel || 'Canal no disponible'}</p>
+              <p class="duration"><Icon name="clock" size={14} /> <span>Duración {formatDuration(preview.duration_seconds)}</span></p>
+            </div>
+          </div>
+          {#if preview.notice}<p class="preview-message" role="status">{preview.notice}</p>{/if}
         {:else}
-          <div class="info">
-            <span class="status-text">
-              {#if taskStatus.status === 'pendiente'}Esperando...{/if}
-              {#if taskStatus.status === 'iniciando'}Obteniendo información...{/if}
-              {#if taskStatus.status === 'descargando'}Descargando...{/if}
-              {#if taskStatus.status === 'completado'}¡Listo!{/if}
-            </span>
-            <span class="percent">{taskStatus.progress || 0}%</span>
+          <div class="preview-placeholder">
+            <span class="preview-icon"><Icon name="video" size={26} /></span>
+            <p>Introduce un enlace para ver la información del video.</p>
           </div>
-          
-          <div class="progress-bg">
-            <div class="progress-fill" style="width: {taskStatus.progress || 0}%"></div>
-          </div>
-
-          {#if taskStatus.status === 'completado'}
-            <a class="download-btn" href={getDownloadLink()} download>
-              ⬇️ Bajar: {taskStatus.filename}
-            </a>
-          {/if}
         {/if}
-      </div>
-    {/if}
+      </section>
+
+      {#if taskStatus}
+        <section class="panel processing" aria-label="Procesamiento">
+          <h2><Icon name="wave" size={19} /> Procesamiento</h2>
+          {#if taskStatus.status === 'error'}
+            {@render errorMessage(taskStatus.error || 'No se pudo completar la descarga.')}
+          {:else}
+            <div class="status-line">
+              <span class="task-phase" role="status">
+                {#if taskStatus.status === 'completado'}<Icon name="check" size={16} />
+                {:else if busy}<span class="status-dot" aria-hidden="true"></span>{/if}
+                {statusMessages[taskStatus.status]}
+              </span>
+              {#if progress !== undefined}
+                <strong class="percent">{taskStatus.transfer?.total_estimated ? '≈ ' : ''}{progress}%</strong>
+              {/if}
+            </div>
+            {#if busy || progress !== undefined}
+              <div class="progress-track" class:indeterminate={progress === undefined}
+                role="progressbar" aria-label={taskStatus.transfer ? 'Progreso de la pista' : 'Progreso de la descarga'} aria-valuenow={progress}>
+                <div class="progress-fill" style:width={(progress ?? 32) + '%'}></div>
+              </div>
+            {/if}
+
+            {#if taskStatus.transfer}
+              {@const transfer = taskStatus.transfer}
+              {#if transfer.downloaded_bytes || transfer.total_bytes || transfer.speed_bps || transfer.eta_seconds != null}
+                <dl class="metrics" aria-label="Datos de la transferencia actual">
+                  {#if transfer.downloaded_bytes || transfer.total_bytes}
+                    <div class="metric metric-size">
+                      <dt>Tamaño de la pista</dt>
+                      <dd>{transfer.downloaded_bytes ? transferSize(transfer.downloaded_bytes) : '—'}{transfer.total_bytes ? ' / ' + (transfer.total_estimated ? '≈ ' : '') + transferSize(transfer.total_bytes) : ''}</dd>
+                    </div>
+                  {/if}
+                  {#if transfer.speed_bps}
+                    <div class="metric"><dt>Velocidad</dt><dd>{transferSize(transfer.speed_bps)}/s</dd></div>
+                  {/if}
+                  {#if transfer.eta_seconds != null}
+                    <div class="metric">
+                      <dt>Tiempo restante de la pista</dt>
+                      <dd>≈ {transfer.eta_seconds < 60 ? Math.ceil(transfer.eta_seconds) + ' s' : formatDuration(transfer.eta_seconds)}</dd>
+                    </div>
+                  {/if}
+                </dl>
+              {/if}
+            {/if}
+
+            {#if busy}
+              <button type="button" class="button secondary cancel-button" onclick={cancelTask}
+                disabled={!taskId || cancelPending || taskStatus.status === 'cancelando'}><Icon name="close" size={16} /> Cancelar</button>
+            {/if}
+            {#if cancelError}{@render errorMessage(cancelError)}{/if}
+            {#if taskStatus.status === 'completado'}
+              <a class="button secondary manual-download" href={apiBase + downloadPath(taskId)} target="file-delivery" onclick={downloadFile}>
+                <Icon name="download" size={18} /> <span>Bajar: {taskStatus.filename}</span>
+              </a>
+              {#if fileError}{@render errorMessage(fileError)}{/if}
+            {/if}
+          {/if}
+        </section>
+      {/if}
+    </div>
   </div>
 </main>
 
-<style>
-  :global(body) {
-    background: #0f172a;
-    color: #e2e8f0;
-    margin: 0;
-    font-family: 'Inter', system-ui, sans-serif;
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    min-height: 100vh;
-  }
-
-  main {
-    width: 100%;
-    max-width: 480px;
-    padding: 1rem;
-  }
-
-  .card {
-    background: #1e293b;
-    border-radius: 20px;
-    padding: 2rem;
-    box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
-    border: 1px solid #334155;
-  }
-
-  .header {
-    text-align: center;
-    margin-bottom: 2rem;
-  }
-
-  .icon { font-size: 3rem; margin-bottom: 0.5rem; }
-  
-  h1 {
-    margin: 0;
-    font-size: 1.8rem;
-    background: linear-gradient(to right, #4ade80, #3b82f6);
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-    font-weight: 800;
-  }
-
-  p { color: #94a3b8; margin-top: 0.5rem; font-size: 0.9rem; }
-
-  .form { display: flex; flex-direction: column; gap: 1.2rem; }
-
-  .input-group label {
-    display: block;
-    margin-bottom: 0.5rem;
-    font-size: 0.85rem;
-    font-weight: 600;
-    color: #cbd5e1;
-  }
-
-  input, select {
-    width: 100%;
-    padding: 0.8rem;
-    background: #0f172a;
-    border: 1px solid #334155;
-    border-radius: 10px;
-    color: white;
-    font-size: 1rem;
-    outline: none;
-    transition: 0.2s;
-    box-sizing: border-box;
-  }
-
-  input:focus, select:focus {
-    border-color: #3b82f6;
-    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.2);
-  }
-
-  .actions { display: grid; grid-template-columns: 1fr 2fr; gap: 1rem; margin-top: 1rem; }
-
-  button {
-    padding: 0.8rem;
-    border-radius: 10px;
-    border: none;
-    font-weight: 600;
-    cursor: pointer;
-    transition: transform 0.1s;
-  }
-
-  button:active { transform: scale(0.98); }
-
-  .btn-secondary { background: #334155; color: white; }
-  .btn-secondary:hover { background: #475569; }
-
-  .btn-primary {
-    background: linear-gradient(135deg, #2563eb, #7c3aed);
-    color: white;
-  }
-  .btn-primary:hover { opacity: 0.9; }
-  .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; background: #475569; }
-
-  /* Status Card */
-  .status-card {
-    margin-top: 1.5rem;
-    background: #0f172a;
-    padding: 1rem;
-    border-radius: 12px;
-    border: 1px solid #334155;
-  }
-
-  .info { display: flex; justify-content: space-between; font-size: 0.9rem; margin-bottom: 0.5rem; }
-  .percent { font-weight: bold; color: #4ade80; }
-
-  .progress-bg {
-    height: 8px;
-    background: #334155;
-    border-radius: 4px;
-    overflow: hidden;
-  }
-
-  .progress-fill {
-    height: 100%;
-    background: linear-gradient(90deg, #4ade80, #3b82f6);
-    transition: width 0.3s ease;
-  }
-
-  .download-btn {
-    display: block;
-    margin-top: 1rem;
-    background: #10b981;
-    color: white;
-    text-align: center;
-    padding: 0.8rem;
-    border-radius: 10px;
-    text-decoration: none;
-    font-weight: bold;
-    animation: popIn 0.3s ease;
-  }
-  
-  .download-btn:hover { background: #059669; }
-
-  .error-msg { color: #ef4444; text-align: center; font-weight: bold; }
-
-  @keyframes popIn {
-    from { opacity: 0; transform: translateY(10px); }
-    to { opacity: 1; transform: translateY(0); }
-  }
-</style>
+{#snippet errorMessage(message)}
+  <div class="error-message" role="alert"><Icon name="alert" size={18} /><p>{message}</p></div>
+{/snippet}

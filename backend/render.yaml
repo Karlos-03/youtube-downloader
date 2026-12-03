@@ -1,9 +1,25 @@
 services:
   - type: web
     name: youtube-downloader-backend
-    env: python
-    buildCommand: ""
-    startCommand: gunicorn app:app
+    runtime: docker
+    plan: free
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: .
+    autoDeployTrigger: "off"
     envVars:
-      - key: PYTHON_VERSION
-        value: 3.11
+      - key: APP_USER_1
+        sync: false
+      - key: APP_PASSWORD_1
+        sync: false
+      - key: APP_USER_2
+        sync: false
+      - key: APP_PASSWORD_2
+        sync: false
+      - key: YOUTUBE_AUTHORIZED_VIDEO_IDS
+        sync: false
+      - key: DOWNLOAD_WORKERS
+        value: "1"
+      - key: MAX_PENDING_TASKS
+        value: "2"
+      - key: MAX_VIDEO_HEIGHT
+        value: "720"
