@@ -1,5 +1,5 @@
 <script>
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import Icon from './lib/Icon.svelte';
   import './studio.css';
 
@@ -41,11 +41,9 @@
   let fileError = $state('');
   let previewState = $state(null);
   let chosenQuality = $state(null);
-  let approvalVideoId = $state(null);
-  let approvalCode = $state('');
-  let permissionConfirmed = $state(false);
+  let confirmedVideoId = $state(null);
   let videoId = $derived(parseVideoId(youtubeUrl));
-  let needsApproval = $derived(approvalVideoId !== null && approvalVideoId === videoId);
+  let permissionConfirmed = $derived(videoId !== null && confirmedVideoId === videoId);
   let currentPreview = $derived(previewState?.id === videoId ? previewState : null);
   let preview = $derived(currentPreview?.data);
   let qualities = $derived(preview?.qualities?.[selectedFormat] ?? defaultQualities[selectedFormat]);
@@ -80,17 +78,25 @@
 
   $effect(() => {
     const id = videoId;
+    const inspectTracks = permissionConfirmed;
     if (!id) {
       previewState = null;
       return;
     }
     const controller = new AbortController();
     let current = true;
-    previewState = { id, loading: true };
+    const data = inspectTracks ? untrack(() => currentPreview?.data) : undefined;
+    previewState = { id, loading: true, data };
     const timer = setTimeout(async () => {
       const url = `https://www.youtube.com/watch?v=${id}`;
       try {
-        const data = await fetchApi(`/preview?url=${encodeURIComponent(url)}`, controller);
+        const data = inspectTracks
+          ? await fetchApi('/preview', controller, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url, download_permission_confirmed: true }),
+          })
+          : await fetchApi(`/preview?url=${encodeURIComponent(url)}`, controller);
         if (current) previewState = { id, data };
       } catch (error) {
         if (current) previewState = { id, error: error.message, data: error.cause };
@@ -150,13 +156,6 @@
       taskStatus = { status: 'error', error: 'Introduce el enlace de un video de YouTube.' };
       return;
     }
-    const requestData = { url, format: selectedFormat, quality: quality?.value ?? null };
-    if (needsApproval) {
-      requestData.video_approval_code = approvalCode.trim();
-      requestData.download_permission_confirmed = permissionConfirmed;
-      approvalCode = '';
-      permissionConfirmed = false;
-    }
 
     cancelRequests();
     const controller = new AbortController();
@@ -171,17 +170,15 @@
       const data = await fetchApi('/start-download', controller, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(requestData),
+        body: JSON.stringify({
+          url, format: selectedFormat, quality: quality?.value ?? null, download_permission_confirmed: permissionConfirmed,
+        }),
       });
       if (activeRequest !== controller) return;
       if (typeof data.task_id !== 'string' || !data.task_id) throw new Error('El servidor no devolvió una tarea válida.');
-      clearVideoApproval();
       taskId = data.task_id;
       await pollStatus(controller, taskId, deadline);
     } catch (error) {
-      if (activeRequest === controller && youtubeUrl.trim() === url && error.cause?.code === 'video_approval_required') {
-        approvalVideoId = videoId;
-      }
       showError(controller, error);
     }
   }
@@ -255,7 +252,7 @@
 
   function clearForm() {
     cancelRequests();
-    clearVideoApproval();
+    confirmedVideoId = null;
     youtubeUrl = '';
     cancelError = '';
     fileError = '';
@@ -263,12 +260,6 @@
     taskStatus = null;
     taskId = '';
     busy = false;
-  }
-
-  function clearVideoApproval() {
-    approvalVideoId = null;
-    approvalCode = '';
-    permissionConfirmed = false;
   }
 
   function downloadPath(id) {
@@ -327,7 +318,10 @@
         <div class="url-field">
           <Icon name="link" size={19} />
           <input id="video-url" type="text" inputmode="url" autocomplete="off" spellcheck="false"
-            maxlength={maxUrlLength} bind:value={youtubeUrl} placeholder="https://www.youtube.com/watch?v=…" oninput={clearVideoApproval} />
+            maxlength={maxUrlLength} bind:value={youtubeUrl} placeholder="https://www.youtube.com/watch?v=…"
+            oninput={event => {
+              if (parseVideoId(event.currentTarget.value) !== confirmedVideoId) confirmedVideoId = null;
+            }} />
         </div>
       </section>
 
@@ -373,20 +367,11 @@
       </div>
 
       <div class="form-end">
-        {#if needsApproval}
-          <fieldset class="approval">
-            <legend class="field-label">Autorizar este video</legend>
-            <label for="video-approval-code">Código de autorización del servicio</label>
-            <div class="url-field">
-              <input id="video-approval-code" type="password" maxlength="128" autocomplete="off"
-                bind:value={approvalCode} required disabled={busy} />
-            </div>
-            <label class="approval-confirmation">
-              <input type="checkbox" bind:checked={permissionConfirmed} required disabled={busy} />
-              <span>Confirmo que tengo permiso para descargar y convertir este video y que el acceso desde el servicio está autorizado.</span>
-            </label>
-          </fieldset>
-        {/if}
+        <label class="approval-confirmation">
+          <input type="checkbox" checked={permissionConfirmed} required disabled={!videoId || busy}
+            onchange={event => { confirmedVideoId = event.currentTarget.checked ? videoId : null; }} />
+          <span>Confirmo que tengo permiso para descargar y convertir este video y que el acceso desde el servicio está autorizado.</span>
+        </label>
         <p class="estimated-size" aria-live="polite"><span>Tamaño estimado</span><strong>{formatSize(quality?.estimated_bytes)}</strong></p>
         <div class="actions">
           <button type="button" class="button secondary" onclick={clearForm} disabled={cancelPending || taskStatus?.status === 'cancelando'}>Limpiar</button>

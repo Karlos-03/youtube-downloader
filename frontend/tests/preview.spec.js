@@ -23,6 +23,7 @@ test('mantiene la vista previa actual y ajusta la estimación a la calidad elegi
   let releaseOld;
   const oldResponse = new Promise(resolve => { releaseOld = resolve; });
   const requested = [];
+  const confirmedPreviews = [];
   const starts = [];
   await page.route('https://i.ytimg.com/**', route => route.fulfill({ status: 204 }));
   await page.route('**/api/preview?*', async route => {
@@ -39,6 +40,10 @@ test('mantiene la vista previa actual y ajusta la estimación a la calidad elegi
   await page.route('**/api/start-download', route => {
     starts.push(route.request().postDataJSON());
     return route.fulfill({ status: 429, json: { error: 'Solicitud de prueba recibida' } });
+  });
+  await page.route('**/api/preview', route => {
+    confirmedPreviews.push(route.request().postDataJSON());
+    return route.fulfill({ json: { title: 'Video confirmado', formats_verified: true, qualities } });
   });
 
   await page.goto('/');
@@ -77,9 +82,22 @@ test('mantiene la vista previa actual y ajusta la estimación a la calidad elegi
   await expect(preview).toContainText('Video actual');
   expect(requested).toEqual([oldId, newId]);
   expect(starts).toHaveLength(0);
-  await page.getByRole('button', { name: 'Descargar Ahora' }).click();
+  const submit = page.getByRole('button', { name: 'Descargar Ahora' });
+  const permission = page.getByRole('checkbox', { name: /Confirmo que tengo permiso/ });
+  await submit.click();
+  await expect(permission).toBeFocused();
+  expect(starts).toHaveLength(0);
+  expect(confirmedPreviews).toHaveLength(0);
+  await permission.check();
+  await expect(preview).toContainText('Video confirmado');
+  expect(confirmedPreviews).toEqual([{ url: `https://www.youtube.com/watch?v=${newId}`, download_permission_confirmed: true }]);
+  await submit.click();
   await expect(page.getByRole('alert')).toContainText('Solicitud de prueba recibida');
-  expect(starts).toEqual([{ url: `https://www.youtube.com/watch?v=${newId}&t=12`, format: 'mp4', quality: 720 }]);
+  expect(starts).toEqual([{
+    url: `https://www.youtube.com/watch?v=${newId}&t=12`, format: 'mp4', quality: 720, download_permission_confirmed: true,
+  }]);
+  await urlInput.fill(`https://youtu.be/${oldId}`);
+  await expect(permission).not.toBeChecked();
 });
 
 test('la ficha básica mantiene perfiles seleccionables y tamaños desconocidos', async ({ page }) => {

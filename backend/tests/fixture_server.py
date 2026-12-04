@@ -128,9 +128,11 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--port', type=int, default=5000)
     options = parser.parse_args()
-    with TemporaryDirectory(prefix='downloader-e2e-') as folder, synthetic_youtube():
-        app = create_app({'TESTING': True, 'DOWNLOAD_INLINE_TESTS': True, 'DOWNLOAD_DIR': folder,
-                          'YOUTUBE_AUTHORIZED_VIDEO_IDS': {'fixture0001', 'fixture0002', 'fixture0003'}})
+    public_preview = (('Muestra sintética', None, None, 12), None)
+    with TemporaryDirectory(prefix='downloader-e2e-') as folder, synthetic_youtube(), patch(
+        'preview.public_metadata', return_value=public_preview,
+    ):
+        app = create_app({'TESTING': True, 'DOWNLOAD_INLINE_TESTS': True, 'DOWNLOAD_DIR': folder})
         try:
             app.run(host='127.0.0.1', port=options.port)
         finally:

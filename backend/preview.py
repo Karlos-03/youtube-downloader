@@ -26,18 +26,18 @@ class PreviewCache:
         self.entries = OrderedDict()
         self.pending = {}
 
-    def get(self, video_id, load):
+    def get(self, key, load):
         with self.lock:
-            entry = self.entries.get(video_id)
+            entry = self.entries.get(key)
             if entry and entry[0] > monotonic():
-                self.entries.move_to_end(video_id)
+                self.entries.move_to_end(key)
                 return entry[1]
-            future = self.pending.get(video_id)
+            future = self.pending.get(key)
             if future is None and len(self.pending) >= 2:
                 raise PreviewError('Hay otras vistas previas en curso. Inténtalo de nuevo en unos segundos.', 429)
             leader = future is None
             if leader:
-                future = self.pending[video_id] = Future()
+                future = self.pending[key] = Future()
         if not leader:
             try:
                 return future.result(timeout=12)
@@ -46,8 +46,8 @@ class PreviewCache:
         try:
             result = load()
             with self.lock:
-                self.entries[video_id] = (monotonic() + 180, result)
-                self.entries.move_to_end(video_id)
+                self.entries[key] = (monotonic() + 180, result)
+                self.entries.move_to_end(key)
                 if len(self.entries) > 64:
                     self.entries.popitem(last=False)
             future.set_result(result)
@@ -57,7 +57,7 @@ class PreviewCache:
             raise
         finally:
             with self.lock:
-                del self.pending[video_id]
+                del self.pending[key]
 
 
 def duration_seconds(iso):
@@ -200,10 +200,10 @@ def available_qualities(duration, max_height, downloader=None, info=None):
     return {'mp3': mp3, 'm4a': m4a, 'mp4': mp4}
 
 
-def read_preview(url, video_id, api_key, authorized_ids, max_height, logger):
+def read_preview(url, video_id, api_key, inspect_tracks, max_height, logger):
     downloader = info = None
     notice = None
-    if video_id in authorized_ids:
+    if inspect_tracks:
         try:
             downloader, info = inspect_youtube(url, logger)
         except DownloadError as exc:

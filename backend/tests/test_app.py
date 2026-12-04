@@ -28,14 +28,13 @@ class DownloadTests(unittest.TestCase):
             'DOWNLOAD_TTL_SECONDS': 5,
             'CLEANUP_INTERVAL_SECONDS': 0.1,
             'YOUTUBE_DATA_API_KEY': '',
-            'YOUTUBE_AUTHORIZED_VIDEO_IDS': {'fixture0005'},
         })
         self.manager = self.app.extensions['download_tasks']
         self.addCleanup(self.manager.close)
         self.client = self.app.test_client()
 
     def start(self, url=FIXTURE_URL, format_type='mp3', quality=None):
-        data = {'url': url, 'format': format_type}
+        data = {'url': url, 'format': format_type, 'download_permission_confirmed': True}
         if quality is not None:
             data['quality'] = quality
         response = self.client.post('/api/start-download', json=data)
@@ -139,7 +138,7 @@ class DownloadTests(unittest.TestCase):
         with YoutubeDL({'quiet': True}) as downloader, patch(
             'preview.inspect_youtube', return_value=(downloader, {'title': 'Ficha autorizada'})
         ), patch('preview.data_api_metadata', return_value=('Otro título', None, None, 75)) as api:
-            result = self.client.get('/api/preview', query_string={'url': QUALITY_URL})
+            result = self.client.post('/api/preview', json={'url': QUALITY_URL, 'download_permission_confirmed': True})
             self.assertEqual(result.status_code, 200)
             self.assertEqual(result.json['title'], 'Ficha autorizada')
             self.assertEqual(result.json['duration_seconds'], 75)
@@ -165,18 +164,17 @@ class DownloadTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 400)
         self.app.config['MAX_VIDEO_HEIGHT'] = 144
         with synthetic_youtube(with_quality_sample=True):
-            limited = self.client.get('/api/preview', query_string={'url': QUALITY_URL})
+            limited = self.client.post('/api/preview', json={'url': QUALITY_URL, 'download_permission_confirmed': True})
             self.assertEqual(limited.status_code, 200, limited.get_json())
             self.assertEqual([option['value'] for option in limited.json['qualities']['mp4']], [None])
 
         # Use a fresh cache and the default limits for the allowed source.
-        self.app = create_app({'TESTING': True, 'DOWNLOAD_INLINE_TESTS': True, 'DOWNLOAD_DIR': self.folder / 'qualities',
-                               'YOUTUBE_AUTHORIZED_VIDEO_IDS': {'fixture0005'}})
+        self.app = create_app({'TESTING': True, 'DOWNLOAD_INLINE_TESTS': True, 'DOWNLOAD_DIR': self.folder / 'qualities'})
         self.manager = self.app.extensions['download_tasks']
         self.addCleanup(self.manager.close)
         self.client = self.app.test_client()
         with synthetic_youtube(with_quality_sample=True):
-            result = self.client.get('/api/preview', query_string={'url': QUALITY_URL})
+            result = self.client.post('/api/preview', json={'url': QUALITY_URL, 'download_permission_confirmed': True})
             self.assertEqual(result.status_code, 200, result.get_json())
             preview = result.json
             self.assertEqual((preview['title'], preview['channel'], preview['duration_seconds']),
@@ -277,7 +275,9 @@ class DownloadTests(unittest.TestCase):
     def test_missing_output_and_server_errors(self):
         with patch('app.missing_tools', return_value=['ffmpeg']):
             self.assertEqual(self.client.get('/api/health').status_code, 503)
-            self.assertEqual(self.client.post('/api/start-download', json={'url': FIXTURE_URL, 'format': 'mp3'}).status_code, 503)
+            self.assertEqual(self.client.post('/api/start-download', json={
+                'url': FIXTURE_URL, 'format': 'mp3', 'download_permission_confirmed': True,
+            }).status_code, 503)
         with patch('tasks.download_media', return_value='fake.mp3'):
             task_id = self.start()
             self.assertEqual(self.wait_for_result(task_id)['error'], 'No se generó el archivo solicitado.')
@@ -306,7 +306,9 @@ class DownloadTests(unittest.TestCase):
         with patch('tasks.download_media', side_effect=held_download):
             def submit(fmt):
                 # Each HTTP client has its own request context.
-                response = self.app.test_client().post('/api/start-download', json={'url': FIXTURE_URL, 'format': fmt})
+                response = self.app.test_client().post('/api/start-download', json={
+                    'url': FIXTURE_URL, 'format': fmt, 'download_permission_confirmed': True,
+                })
                 self.assertEqual(response.status_code, 202)
                 return response.json['task_id']
 
@@ -318,7 +320,9 @@ class DownloadTests(unittest.TestCase):
                 for task_id in (first, second):
                     self.assertEqual(self.client.get(f'/api/status/{task_id}').json['progress'], 40)
                     self.assertEqual(self.client.get(f'/api/download/{task_id}').status_code, 404)
-                rejected = self.client.post('/api/start-download', json={'url': FIXTURE_URL, 'format': 'm4a'})
+                rejected = self.client.post('/api/start-download', json={
+                    'url': FIXTURE_URL, 'format': 'm4a', 'download_permission_confirmed': True,
+                })
                 self.assertEqual(rejected.status_code, 429)
                 self.assertEqual(rejected.headers['Retry-After'], '30')
             finally:

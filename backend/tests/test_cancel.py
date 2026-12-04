@@ -79,6 +79,7 @@ class CancelTest(TestCase):
                 def start(format_type):
                     response = client.post('/api/start-download', json={
                         'url': 'https://youtu.be/fixture0001', 'format': format_type,
+                        'download_permission_confirmed': True,
                     })
                     self.assertIn(response.status_code, (200, 202), response.get_json())
                     return response.get_json()['task_id']

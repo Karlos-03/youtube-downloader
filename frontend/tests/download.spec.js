@@ -8,6 +8,7 @@ for (const format of ['mp3', 'm4a', 'mp4']) {
     await page.goto('/');
     await expect(page.getByRole('heading', { name: 'Descarga video y audio' })).toBeVisible();
     await page.getByLabel('Enlace del video').fill(fixtureUrl);
+    await page.getByRole('checkbox', { name: /Confirmo que tengo permiso/ }).check();
     await page.getByRole('radio', { name: format.toUpperCase(), exact: true }).check();
     const delivery = page.waitForEvent('download', { timeout: 60_000 });
     await page.getByRole('button', { name: 'Descargar Ahora' }).click();
@@ -35,6 +36,7 @@ test('evita envíos duplicados, detiene el seguimiento y limpia el formulario', 
   });
   const input = page.getByLabel('Enlace del video');
   await input.fill(fixtureUrl);
+  await page.getByRole('checkbox', { name: /Confirmo que tengo permiso/ }).check();
   await page.getByRole('button', { name: 'Descargar Ahora' }).evaluate(button => {
     button.click();
     button.click();
@@ -62,11 +64,13 @@ test('explica los errores de validación, de conexión y de acceso', async ({ pa
   const startRoute = '**/api/start-download';
   await page.route(startRoute, route => route.abort('failed'));
   await input.fill(fixtureUrl);
+  await page.getByRole('checkbox', { name: /Confirmo que tengo permiso/ }).check();
   await submit.click();
   await expect(page.getByRole('alert')).toContainText('No se pudo conectar');
   await page.unroute(startRoute);
 
   await input.fill('https://youtu.be/fixture0003');
+  await page.getByRole('checkbox', { name: /Confirmo que tengo permiso/ }).check();
   await submit.click();
   await expect(page.getByRole('alert')).toContainText('YouTube restringió el acceso');
 });
@@ -77,6 +81,7 @@ test('termina el seguimiento sin entregar si falla el servidor de estado', async
   await page.route('**/api/status/*', route => route.fulfill({ status: 500, body: '<h1>Server error</h1>' }));
   await page.goto('/');
   await page.getByLabel('Enlace del video').fill(fixtureUrl);
+  await page.getByRole('checkbox', { name: /Confirmo que tengo permiso/ }).check();
   const submit = page.getByRole('button', { name: 'Descargar Ahora' });
   await submit.click();
   await expect(page.getByRole('alert')).toContainText('respuesta inesperada');
@@ -95,6 +100,7 @@ test('muestra un aviso cuando el archivo final ha caducado', async ({ page }) =>
   });
   await page.goto('/');
   await page.getByLabel('Enlace del video').fill(fixtureUrl);
+  await page.getByRole('checkbox', { name: /Confirmo que tengo permiso/ }).check();
   await page.getByRole('button', { name: 'Descargar Ahora' }).click();
   await expect(page.getByRole('alert')).toContainText('El archivo ha caducado');
   expect(methods).toEqual(['HEAD']);

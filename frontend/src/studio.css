@@ -121,9 +121,7 @@ fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
 .quality-note { margin-top: 7px; color: var(--muted); font-size: .8rem; }
 
 .form-end { display: grid; gap: 15px; }
-.approval { display: grid; gap: 8px; }
-.approval > label { color: var(--muted); font-size: .86rem; }
-.approval-confirmation { display: flex; align-items: flex-start; gap: 8px; }
+.approval-confirmation { display: flex; align-items: flex-start; gap: 8px; color: var(--muted); font-size: .86rem; }
 .approval-confirmation input { margin: .2em 0 0; accent-color: var(--mint); }
 .estimated-size { display: flex; justify-content: space-between; gap: 12px; padding-top: 16px; border-top: 1px solid var(--border); color: var(--muted); font-size: .86rem; }
 .estimated-size strong { color: var(--text); font-size: .87rem; font-weight: 600; text-align: right; }

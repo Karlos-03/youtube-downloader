@@ -7,8 +7,6 @@ services:
     dockerContext: .
     autoDeployTrigger: "off"
     envVars:
-      - key: VIDEO_APPROVAL_CODE
-        generateValue: true
       - key: DOWNLOAD_WORKERS
         value: "1"
       - key: MAX_PENDING_TASKS
