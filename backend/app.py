@@ -1,5 +1,6 @@
 import os
 import re
+from hmac import compare_digest
 from pathlib import Path
 from secrets import token_urlsafe
 from urllib.parse import parse_qs, urlsplit
@@ -19,6 +20,7 @@ YOUTUBE_HOSTS = {
 }
 VIDEO_ID = re.compile(r'[A-Za-z0-9_-]{11}')
 VISITOR_ID = re.compile(r'[A-Za-z0-9_-]{43}')
+APPROVAL_CODE = re.compile(r'[!-~]{32,128}')
 DEFAULT_ORIGINS = 'http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173'
 DOWNLOAD_SETTINGS = {
     'DOWNLOAD_WORKERS': (2, 1, 4),
@@ -80,6 +82,7 @@ def create_app(config=None):
         HOSTED_MODE=on_render or os.environ.get('HOSTED_MODE') == '1',
         CORS_ORIGINS=os.environ.get('CORS_ORIGINS', DEFAULT_ORIGINS),
         YOUTUBE_DATA_API_KEY=os.environ.get('YOUTUBE_DATA_API_KEY', '').strip(),
+        VIDEO_APPROVAL_CODE=os.environ.get('VIDEO_APPROVAL_CODE', ''),
         YOUTUBE_AUTHORIZED_VIDEO_IDS=frozenset(
             value.strip() for value in os.environ.get('YOUTUBE_AUTHORIZED_VIDEO_IDS', '').split(',')
             if VIDEO_ID.fullmatch(value.strip())
@@ -95,6 +98,9 @@ def create_app(config=None):
         raise ValueError('Configura DOWNLOAD_WORKERS <= MAX_PENDING_TASKS <= MAX_TRACKED_TASKS.')
 
     hosted = app.config['HOSTED_MODE']
+    approval_code = app.config['VIDEO_APPROVAL_CODE']
+    if approval_code and not APPROVAL_CODE.fullmatch(approval_code):
+        raise ValueError('VIDEO_APPROVAL_CODE debe tener de 32 a 128 caracteres ASCII sin espacios.')
     if hosted:
         frontend = app.config['FRONTEND_DIST']
         if not (frontend / 'index.html').is_file():
@@ -202,7 +208,15 @@ def create_app(config=None):
         if not url:
             return jsonify(error='Introduce un enlace válido a un video individual de YouTube.'), 400
         if hosted and url.rsplit('=', 1)[1] not in app.config['YOUTUBE_AUTHORIZED_VIDEO_IDS']:
-            return jsonify(error='Este video no está autorizado para descargar en este servicio.'), 403
+            if not approval_code:
+                return jsonify(error='Este video no está autorizado para descargar en este servicio.'), 403
+            code = data.get('video_approval_code')
+            if code is None:
+                return jsonify(code='video_approval_required', error='Confirma el permiso de descarga para este video.'), 403
+            if not isinstance(code, str) or not APPROVAL_CODE.fullmatch(code) or not compare_digest(code, approval_code):
+                return jsonify(code='video_approval_required', error='El código de autorización es incorrecto.'), 403
+            if data.get('download_permission_confirmed') is not True:
+                return jsonify(code='video_approval_required', error='Confirma que tienes permiso para descargar y convertir este video.'), 403
         format_type = data.get('format')
         if not isinstance(format_type, str) or format_type not in FORMATS:
             return jsonify(error='Elige un formato válido: MP3, M4A o MP4.'), 400

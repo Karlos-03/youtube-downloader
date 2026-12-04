@@ -53,7 +53,8 @@ npm.cmd run dev -- --host 127.0.0.1 --port 5173 --strictPort
 | `DOWNLOAD_TTL_SECONDS` | Vigencia desde el fin de la tarea. Valor por defecto 900 segundos, rango 1–3600. |
 | `MAX_VIDEO_HEIGHT` | Altura máxima de MP4. Valor por defecto 1080 píxeles, rango 144–1080. |
 | `YOUTUBE_DATA_API_KEY` | Clave opcional de YouTube Data API v3. Actívala solo en el entorno del backend para obtener duración además de título, canal y miniatura. |
-| `YOUTUBE_AUTHORIZED_VIDEO_IDS` | IDs separados por comas de videos con permiso expreso de acceso y descarga. En Render y en el modo de alojamiento del contenedor (`HOSTED_MODE=1`), solo estos videos pueden iniciar una descarga. |
+| `VIDEO_APPROVAL_CODE` | Código del operador para aprobar una descarga desde la interfaz alojada. El Blueprint lo genera en Render. |
+| `YOUTUBE_AUTHORIZED_VIDEO_IDS` | Lista opcional de IDs con permiso expreso de acceso y descarga. Permite preautorizar esos videos y consultar sus pistas. |
 
 Configura los límites antes de iniciar Flask o Gunicorn. Deben cumplir `DOWNLOAD_WORKERS <= MAX_PENDING_TASKS <= MAX_TRACKED_TASKS`. El límite de altura se aplica al archivo que se entrega, incluso cuando el video de origen requiere reducir su resolución.
 
@@ -103,10 +104,16 @@ Si MinGit te solicita usuario y contraseña para HTTPS, usa tu usuario de GitHub
 
 1. En Render, conecta GitHub desde **Account Settings → Git Deployment Credentials**. En el selector de repositorios de la aplicación de Render, concede acceso únicamente al repositorio privado de YouTube Downloader. [Conectar GitHub a Render](https://render.com/docs/git-provider)
 2. Ve a **New → Blueprint**, conecta ese repositorio, selecciona `main` y escribe `backend/render.yaml` en **Blueprint Path**. Comprueba que la vista previa muestre un solo **Web Service**, runtime **Docker** y plan **Free**. El contexto de compilación es la raíz del repositorio y el Dockerfile es `./backend/Dockerfile`. [Crear un Blueprint](https://render.com/docs/infrastructure-as-code)
-3. En el formulario del Blueprint, configura `YOUTUBE_AUTHORIZED_VIDEO_IDS` con los IDs de los videos que tienes permiso de descargar desde el servicio, separados por comas. Si la lista está vacía, la aplicación puede mostrar vistas previas y rechaza las solicitudes de descarga. [Variables de Blueprint](https://render.com/docs/blueprint-spec)
+3. El Blueprint genera `VIDEO_APPROVAL_CODE` automáticamente. Una vez creado el servicio, consulta su valor en **Environment**. Compártelo solo con quienes puedan verificar los permisos y autorizar descargas. [Variables de Blueprint](https://render.com/docs/blueprint-spec#generating-random-secrets)
 4. Aplica el Blueprint solo cuando quieras iniciar el primer despliegue. Después, en **Settings** del Blueprint, selecciona **Auto Sync → No** para controlar también cuándo se aplican cambios del YAML. Para publicar código posterior, usa **Manual Deploy → Deploy latest commit** en el servicio. Puedes añadir `YOUTUBE_DATA_API_KEY` en **Environment** si quieres habilitar la consulta de duración por Data API. [Configuración de Blueprint](https://render.com/docs/infrastructure-as-code), [Despliegue manual](https://render.com/docs/deploys)
 
-Si reutilizas un servicio existente de este proyecto, conserva `YOUTUBE_AUTHORIZED_VIDEO_IDS` en **Environment** y elimina las cuatro variables de usuarios y contraseñas de la versión anterior. Para la comprobación de salud puedes usar TCP o la ruta pública `/api/health`. [Comprobaciones de Render](https://render.com/docs/health-checks)
+Para incorporar el código en un servicio que ya usa el Blueprint, aplica **Manual Sync** cuando quieras actualizarlo. Si administras el servicio directamente desde el panel, crea `VIDEO_APPROVAL_CODE` en **Environment** con un valor aleatorio de 32 bytes codificado en Base64. La lista anterior de IDs puede seguir en **Environment** si quieres conservar esos videos preautorizados. Para la comprobación de salud puedes usar TCP o la ruta pública `/api/health`. [Sincronización de Blueprint](https://render.com/docs/infrastructure-as-code), [Comprobaciones de Render](https://render.com/docs/health-checks)
+
+### Autorizar una descarga desde la aplicación
+
+Abre la URL de la aplicación, pega el enlace de un video y elige el formato y la calidad. Pulsa **Descargar ahora**. Si el video necesita aprobación, aparece **Autorizar este video** en el formulario. El operador verifica que la descarga, la conversión y el acceso desde el servicio estén permitidos, introduce el código de Render, marca la confirmación y vuelve a pulsar **Descargar ahora**. La aprobación se aplica a esa solicitud. Si falta el código y el video no está preautorizado, el servidor rechaza la descarga.
+
+La aplicación comprueba el código y la confirmación para cada solicitud que requiera aprobación. El procesamiento sigue sujeto a las restricciones de acceso de YouTube. Mantén el código fuera de Git y úsalo en la URL HTTPS del servicio. [Condiciones de acceso de YouTube](https://www.youtube.com/t/terms)
 
 ### 3. Comprobar el primer despliegue
 

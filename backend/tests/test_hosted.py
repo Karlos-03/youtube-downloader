@@ -1,4 +1,5 @@
 from pathlib import Path
+from secrets import token_urlsafe
 from tempfile import TemporaryDirectory
 from time import monotonic
 from unittest import TestCase
@@ -63,6 +64,37 @@ class HostedAccessTest(TestCase):
             self.assertEqual(response.status_code, 429)
             self.assertEqual(response.headers['Retry-After'], '30')
         self.assertEqual(self.tasks.max_pending, 2)
+
+    def test_operator_can_approve_one_request_without_an_allowlist(self):
+        code = token_urlsafe(32)
+        app = create_app({
+            **self.app.config, 'VIDEO_APPROVAL_CODE': code, 'YOUTUBE_AUTHORIZED_VIDEO_IDS': frozenset(),
+            'DOWNLOAD_DIR': self.tasks.folder / 'approval-test',
+        })
+        tasks = app.extensions['download_tasks']
+        self.addCleanup(tasks.close)
+        client = app.test_client()
+        path = '/api/start-download'
+        approval = {'video_approval_code': code, 'download_permission_confirmed': True}
+        with patch.object(tasks, 'submit', return_value=uuid4()) as submit, patch('app.missing_tools', return_value=[]):
+            for extra in (
+                {}, {'download_permission_confirmed': True},
+                {**approval, 'video_approval_code': token_urlsafe(32)},
+                {**approval, 'download_permission_confirmed': 1},
+            ):
+                with self.subTest(fields=sorted(extra)):
+                    response = client.post(path, base_url=self.origin, json={**self.video, **extra})
+                    self.assertEqual(response.status_code, 403)
+                    self.assertEqual(response.json['code'], 'video_approval_required')
+            authorized = {**self.video, **approval, 'quality': 720}
+            self.assertEqual(client.post(path, base_url=self.origin, json=authorized,
+                                         headers={'Origin': 'https://elsewhere.test'}).status_code, 403)
+            self.assertEqual(client.post(path, base_url=self.origin,
+                                         json={**authorized, 'quality': 1080}).status_code, 400)
+            submit.assert_not_called()
+            self.assertEqual(client.post(path, base_url=self.origin, json=authorized).status_code, 202)
+            submit.assert_called_once()
+            self.assertEqual(client.post(path, base_url=self.origin, json=self.video).status_code, 403)
 
     def test_task_is_scoped_to_browser_and_expires(self):
         task_id = uuid4()
