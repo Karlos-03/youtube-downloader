@@ -64,7 +64,6 @@ test('la entrega automática y el enlace manual se coordinan y permiten reintent
   });
   await page.goto('/');
   await page.getByLabel('Enlace del video').fill(fixtureUrl);
-  await page.getByRole('checkbox', { name: /Confirmo que tengo permiso/ }).check();
   await page.getByRole('button', { name: 'Descargar Ahora' }).click();
   await expect.poll(() => methods).toEqual(['HEAD']);
   const link = page.getByRole('link', { name: `Bajar: ${filename}` });
@@ -91,7 +90,6 @@ test('un archivo que caduca tras la comprobación tampoco se descarga', async ({
     : route.continue());
   await page.goto('/');
   await page.getByLabel('Enlace del video').fill(fixtureUrl);
-  await page.getByRole('checkbox', { name: /Confirmo que tengo permiso/ }).check();
   await page.getByRole('button', { name: 'Descargar Ahora' }).click();
   await expect(page.frameLocator('iframe[name="file-delivery"]').locator('body')).toContainText('ha caducado');
   expect(downloads).toHaveLength(0);

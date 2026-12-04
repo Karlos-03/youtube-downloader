@@ -181,28 +181,22 @@ def create_app(config=None):
             return jsonify(status='error', error='Faltan dependencias del servidor.', missing=unavailable), 503
         return jsonify(status='ok')
 
-    @app.route('/api/preview', methods=['GET', 'POST'])
+    @app.get('/api/preview')
     def preview():
-        data = request.get_json(silent=True) if request.method == 'POST' else request.args
-        if request.method == 'POST' and (
-            not isinstance(data, dict) or data.get('download_permission_confirmed') is not True
-        ):
-            return jsonify(error='Confirma el permiso de acceso para consultar las pistas de este video.'), 403
+        data = request.args
         url = youtube_video_url(data.get('url'))
         if not url:
             return jsonify(error='Introduce un enlace válido a un video individual de YouTube.'), 400
         video_id = url.rsplit('=', 1)[1]
-        inspect_tracks = request.method == 'POST'
-
         def load_preview():
             with tasks.youtube_request():
                 return read_preview(
-                    url, video_id, app.config['YOUTUBE_DATA_API_KEY'], inspect_tracks,
-                    app.config['MAX_VIDEO_HEIGHT'], app.logger,
+                    url, video_id, app.config['YOUTUBE_DATA_API_KEY'],
+                    app.config['MAX_VIDEO_HEIGHT'],
                 )
 
         try:
-            return jsonify(previews.get((video_id, inspect_tracks), load_preview))
+            return jsonify(previews.get(video_id, load_preview))
         except PreviewError as exc:
             return jsonify(error=str(exc), qualities=available_qualities(None, app.config['MAX_VIDEO_HEIGHT'])), exc.status
 
@@ -225,8 +219,6 @@ def create_app(config=None):
                 return jsonify(error='La calidad solicitada no es válida para este formato.'), 400
             if format_type == 'mp4' and quality > app.config['MAX_VIDEO_HEIGHT']:
                 return jsonify(error='La resolución supera el límite configurado en el servidor.'), 400
-        if data.get('download_permission_confirmed') is not True:
-            return jsonify(error='Confirma que tienes permiso para descargar y convertir este video.'), 403
         tasks.check_youtube()
         if missing_tools():
             return jsonify(error='El servidor de descargas no está disponible en este momento.'), 503

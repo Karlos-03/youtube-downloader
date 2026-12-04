@@ -1,5 +1,5 @@
 <script>
-  import { onDestroy, untrack } from 'svelte';
+  import { onDestroy } from 'svelte';
   import Icon from './lib/Icon.svelte';
   import './studio.css';
 
@@ -41,9 +41,7 @@
   let fileError = $state('');
   let previewState = $state(null);
   let chosenQuality = $state(null);
-  let confirmedVideoId = $state(null);
   let videoId = $derived(parseVideoId(youtubeUrl));
-  let permissionConfirmed = $derived(videoId !== null && confirmedVideoId === videoId);
   let currentPreview = $derived(previewState?.id === videoId ? previewState : null);
   let preview = $derived(currentPreview?.data);
   let qualities = $derived(preview?.qualities?.[selectedFormat] ?? defaultQualities[selectedFormat]);
@@ -78,25 +76,17 @@
 
   $effect(() => {
     const id = videoId;
-    const inspectTracks = permissionConfirmed;
     if (!id) {
       previewState = null;
       return;
     }
     const controller = new AbortController();
     let current = true;
-    const data = inspectTracks ? untrack(() => currentPreview?.data) : undefined;
-    previewState = { id, loading: true, data };
+    previewState = { id, loading: true };
     const timer = setTimeout(async () => {
       const url = `https://www.youtube.com/watch?v=${id}`;
       try {
-        const data = inspectTracks
-          ? await fetchApi('/preview', controller, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ url, download_permission_confirmed: true }),
-          })
-          : await fetchApi(`/preview?url=${encodeURIComponent(url)}`, controller);
+        const data = await fetchApi(`/preview?url=${encodeURIComponent(url)}`, controller);
         if (current) previewState = { id, data };
       } catch (error) {
         if (current) previewState = { id, error: error.message, data: error.cause };
@@ -171,7 +161,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          url, format: selectedFormat, quality: quality?.value ?? null, download_permission_confirmed: permissionConfirmed,
+          url, format: selectedFormat, quality: quality?.value ?? null,
         }),
       });
       if (activeRequest !== controller) return;
@@ -252,7 +242,6 @@
 
   function clearForm() {
     cancelRequests();
-    confirmedVideoId = null;
     youtubeUrl = '';
     cancelError = '';
     fileError = '';
@@ -319,9 +308,7 @@
           <Icon name="link" size={19} />
           <input id="video-url" type="text" inputmode="url" autocomplete="off" spellcheck="false"
             maxlength={maxUrlLength} bind:value={youtubeUrl} placeholder="https://www.youtube.com/watch?v=…"
-            oninput={event => {
-              if (parseVideoId(event.currentTarget.value) !== confirmedVideoId) confirmedVideoId = null;
-            }} />
+          />
         </div>
       </section>
 
@@ -367,11 +354,6 @@
       </div>
 
       <div class="form-end">
-        <label class="approval-confirmation">
-          <input type="checkbox" checked={permissionConfirmed} required disabled={!videoId || busy}
-            onchange={event => { confirmedVideoId = event.currentTarget.checked ? videoId : null; }} />
-          <span>Confirmo que tengo permiso para descargar y convertir este video y que el acceso desde el servicio está autorizado.</span>
-        </label>
         <p class="estimated-size" aria-live="polite"><span>Tamaño estimado</span><strong>{formatSize(quality?.estimated_bytes)}</strong></p>
         <div class="actions">
           <button type="button" class="button secondary" onclick={clearForm} disabled={cancelPending || taskStatus?.status === 'cancelando'}>Limpiar</button>

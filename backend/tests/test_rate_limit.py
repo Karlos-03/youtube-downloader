@@ -54,7 +54,7 @@ class RateLimitTest(TestCase):
     def test_preview_429_pauses_upstream_requests_without_extending_on_retries(self):
         preview = '/api/preview'
         start = '/api/start-download'
-        data = {'url': URL, 'format': 'mp3', 'download_permission_confirmed': True}
+        data = {'url': URL, 'format': 'mp3'}
         with patch('preview.requests.get') as get, patch('app.missing_tools', return_value=[]):
             get.return_value.status_code = 429
             get.return_value.headers = {'Retry-After': '90'}
@@ -62,7 +62,7 @@ class RateLimitTest(TestCase):
             self.assertEqual(first.status_code, 429)
             self.assertEqual(first.headers['Retry-After'], '90')
             expiry = self.tasks.youtube_retry_at
-            self.assertEqual(self.client.post(preview, json=data).status_code, 429)
+            self.assertEqual(self.client.get(preview, query_string={'url': URL}).status_code, 429)
             self.assertEqual(self.client.post(start, json=data).status_code, 429)
             self.assertEqual(self.tasks.youtube_retry_at, expiry)
             get.assert_called_once()
@@ -73,7 +73,7 @@ class RateLimitTest(TestCase):
     def test_worker_429_pauses_later_downloads_and_preserves_status(self):
         self.tasks.worker_command = [sys.executable, '-m', 'tests.test_rate_limit']
         with patch('app.missing_tools', return_value=[]):
-            data = {'url': URL, 'format': 'mp3', 'download_permission_confirmed': True}
+            data = {'url': URL, 'format': 'mp3'}
             start = self.client.post('/api/start-download', json=data)
             self.assertEqual(start.status_code, 202)
             status_url = f"/api/status/{start.json['task_id']}"

@@ -30,4 +30,4 @@ RUN python -c 'from media import missing_tools; missing = missing_tools(); missi
 
 EXPOSE 10000
 # El registro en memoria se comparte entre los hilos de un solo proceso.
-CMD ["sh", "-c", "printf 'yt-dlp instalado: ' && python -m yt_dlp --version && exec gunicorn --bind 0.0.0.0:${PORT:-10000} --workers 1 --worker-class gthread --threads 4 app:app"]
+CMD ["sh", "-c", "printf 'yt-dlp instalado: ' && python -m yt_dlp --version && exec gunicorn --no-control-socket --bind 0.0.0.0:${PORT:-10000} --workers 1 --worker-class gthread --threads 4 app:app"]

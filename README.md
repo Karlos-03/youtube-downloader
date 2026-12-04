@@ -58,7 +58,7 @@ Configura los límites antes de iniciar Flask o Gunicorn. Deben cumplir `DOWNLOA
 
 La vista previa consulta metadatos sin iniciar una descarga. oEmbed puede proporcionar título, canal y miniatura. YouTube Data API v3 añade la duración. Para activarla en Windows, establece `YOUTUBE_DATA_API_KEY` en la terminal que ejecuta `iniciar.bat` y reinicia el backend. Mantén la clave en el entorno del servidor. Si la API falla, se muestra la ficha básica de oEmbed cuando está disponible. [YouTube Data API](https://developers.google.com/youtube/v3/docs/videos/list)
 
-Los perfiles MP4 se limitan a `MAX_VIDEO_HEIGHT`. Una pista confirmada a la altura seleccionada aparece como «verificada». Los demás perfiles fijan una altura máxima y pueden producir un archivo de menor resolución. La aplicación solicita información técnica de las pistas cuando el usuario confirma que el acceso está autorizado para ese video. [Condiciones de acceso de YouTube](https://www.youtube.com/t/terms)
+Los perfiles MP4 se limitan a `MAX_VIDEO_HEIGHT`. La vista previa usa metadatos públicos y no consulta yt-dlp ni verifica las pistas del origen. Los perfiles son límites de salida permitidos; el servidor comprueba la disponibilidad al procesar. Utiliza solo contenido que tengas permiso para procesar. [Condiciones de acceso de YouTube](https://www.youtube.com/t/terms)
 
 MP3 permite elegir el bitrate de salida. M4A ofrece AAC automático y perfiles de hasta 128, 192 y 256 kbps. Conserva el AAC de origen si su bitrate ya cumple el perfil y limita la conversión según la pista. El tamaño es aproximado y aparece como «No disponible» cuando faltan datos para calcularlo.
 
@@ -106,11 +106,11 @@ Si MinGit te solicita usuario y contraseña para HTTPS, usa tu usuario de GitHub
 
 Si actualizas un servicio existente, puedes retirar `VIDEO_APPROVAL_CODE` y `YOUTUBE_AUTHORIZED_VIDEO_IDS` de **Environment** al aplicar esta versión. Para la comprobación de salud puedes usar TCP o la ruta pública `/api/health`. [Comprobaciones de Render](https://render.com/docs/health-checks)
 
-### Autorizar una descarga desde la aplicación
+### Uso de la aplicación
 
-Abre la URL de la aplicación y pega el enlace. Si tienes permiso para descargar y convertir ese video y el acceso desde el servicio está autorizado, marca la casilla de confirmación. Elige el formato y la calidad y pulsa **Descargar ahora**. Al cambiar de video se restablece la confirmación.
+Abre la URL de la aplicación y pega el enlace. Utiliza únicamente contenido que tengas permiso para procesar. Elige el formato y la calidad y pulsa **Descargar ahora**.
 
-La casilla recoge tu declaración de permiso. El servidor la exige para consultar las pistas y para iniciar el procesamiento, que sigue sujeto a las restricciones de acceso de YouTube. [Condiciones de acceso de YouTube](https://www.youtube.com/t/terms)
+La aplicación no solicita una casilla de confirmación. El servicio mantiene la validación de URL, formatos, límites, origen web y las restricciones de acceso que responda YouTube.
 
 ### 3. Comprobar el primer despliegue
 

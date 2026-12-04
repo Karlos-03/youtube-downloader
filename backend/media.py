@@ -118,13 +118,6 @@ def youtube_options(logger):
     }
 
 
-def inspect_youtube(url, logger):
-    # Called only after the user confirms that this access method is authorized.
-    options = {**youtube_options(logger), 'format': 'b/bv/ba', 'socket_timeout': 7, 'retries': 0,
-               'extractor_retries': 0, 'skip_download': True}
-    with YouTubeDownloader(options) as downloader:
-        return downloader, downloader.extract_info(url, download=False)
-
 
 @lru_cache(maxsize=1)
 def missing_tools():

@@ -23,7 +23,6 @@ test('muestra las métricas disponibles y habilita otra descarga al cancelar', a
 
   await page.goto('/');
   await page.getByLabel('Enlace del video').fill('https://youtu.be/fixture0001');
-  await page.getByRole('checkbox', { name: /Confirmo que tengo permiso/ }).check();
   const start = page.getByRole('button', { name: 'Descargar Ahora' });
   await start.click();
   await expect(page.getByText('40%')).toBeVisible();

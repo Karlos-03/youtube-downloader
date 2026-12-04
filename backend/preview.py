@@ -6,12 +6,10 @@ from time import monotonic
 from urllib.parse import urlsplit
 
 import requests
-from yt_dlp.utils import DownloadError
 
 from media import (
     AUDIO_FORMAT, M4A_BITRATES, MAX_DURATION_SECONDS, MAX_SOURCE_BYTES, MP3_BITRATES, VIDEO_HEIGHTS,
-    YouTubeRateLimit, audio_bitrate, choose_video_formats, inspect_youtube, positive_number, source_bytes,
-    youtube_error_message,
+    YouTubeRateLimit, audio_bitrate, choose_video_formats, positive_number, source_bytes,
 )
 
 
@@ -203,38 +201,14 @@ def available_qualities(duration, max_height, downloader=None, info=None):
     return {'mp3': mp3, 'm4a': m4a, 'mp4': mp4}
 
 
-def read_preview(url, video_id, api_key, inspect_tracks, max_height, logger):
-    downloader = info = None
-    notice = None
-    if inspect_tracks:
-        try:
-            downloader, info = inspect_youtube(url, logger)
-        except DownloadError as exc:
-            notice = youtube_error_message(exc)
-    if info:
-        title = info.get('title')
-        channel = info.get('channel') or info.get('uploader')
-        thumbnail = info.get('thumbnail')
-        duration = positive_number(info.get('duration'))
-        if duration is None and api_key:
-            try:
-                _, _, _, duration = data_api_metadata(video_id, api_key)
-            except PreviewError:
-                pass
-    else:
-        try:
-            (title, channel, thumbnail, duration), public_notice = public_metadata(video_id, url, api_key)
-        except PreviewError as exc:
-            if notice:
-                raise PreviewError(notice, 502) from exc
-            raise
-        notice = notice or public_notice
+def read_preview(url, video_id, api_key, max_height):
+    (title, channel, thumbnail, duration), notice = public_metadata(video_id, url, api_key)
     return {
         'title': title,
         'channel': channel,
         'thumbnail_url': thumbnail_url(thumbnail),
         'duration_seconds': duration,
-        'formats_verified': info is not None,
+        'formats_verified': False,
         'notice': notice,
-        'qualities': available_qualities(duration, max_height, downloader, info),
+        'qualities': available_qualities(duration, max_height),
     }
