@@ -115,7 +115,7 @@ def synthetic_youtube(with_quality_sample=False):
                     self.add_info_extractor(FixtureExtractor())
 
             try:
-                with patch('media.YoutubeDL', FixtureDownloader):
+                with patch('media.YouTubeDownloader', FixtureDownloader):
                     yield FixtureDownloader
             finally:
                 server.shutdown()

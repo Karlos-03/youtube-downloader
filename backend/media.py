@@ -2,14 +2,16 @@ import json
 import os
 import re
 import subprocess
+from email.utils import parsedate_to_datetime
 from functools import lru_cache
 from importlib.util import find_spec
-from math import isfinite
+from math import ceil, isfinite
 from pathlib import Path
 from shutil import which
-from time import monotonic
+from time import monotonic, time
 
 from yt_dlp import YoutubeDL
+from yt_dlp.networking.exceptions import HTTPError
 from yt_dlp.utils import DownloadError, version_tuple
 
 
@@ -26,6 +28,38 @@ TASK_SECONDS = 8 * 60
 
 class MediaError(Exception):
     pass
+
+
+class YouTubeRateLimit(MediaError):
+    def __init__(self, retry_after=60):
+        super().__init__('YouTube limitó temporalmente las solicitudes. Espera antes de volver a intentarlo.')
+        self.retry_after = retry_after
+
+    @classmethod
+    def from_header(cls, value):
+        if value:
+            try:
+                seconds = int(value)
+            except ValueError:
+                try:
+                    seconds = ceil(parsedate_to_datetime(value).timestamp() - time())
+                except (ValueError, TypeError, OverflowError, OSError):
+                    seconds = 0
+            return cls(max(60, min(seconds, 2_147_483_647)))
+        return cls()
+
+
+class YouTubeDownloader(YoutubeDL):
+    def urlopen(self, req):
+        try:
+            return super().urlopen(req)
+        except HTTPError as exc:
+            if exc.status != 429:
+                raise
+            # Stop before the extractor or file downloader can retry or fall back.
+            limit = YouTubeRateLimit.from_header(exc.response.headers.get('Retry-After'))
+            exc.response.close()
+            raise limit from exc
 
 
 def positive_number(value):
@@ -85,10 +119,10 @@ def youtube_options(logger):
 
 
 def inspect_youtube(url, logger):
-    # Used only for IDs for which the server operator has permission to use this access method.
+    # Called only after the user confirms that this access method is authorized.
     options = {**youtube_options(logger), 'format': 'b/bv/ba', 'socket_timeout': 7, 'retries': 0,
                'extractor_retries': 0, 'skip_download': True}
-    with YoutubeDL(options) as downloader:
+    with YouTubeDownloader(options) as downloader:
         return downloader, downloader.extract_info(url, download=False)
 
 
@@ -126,7 +160,7 @@ def youtube_error_message(error):
     if any(term in detail for term in (
         'sign in', 'log in', 'private', 'age-restrict', 'not a bot', 'members-only',
         'not available in your country', 'not available in your region', 'geo-restricted',
-        'http error 401', 'http error 403', 'http error 429',
+        'http error 401', 'http error 403',
     )):
         return 'YouTube restringió el acceso al video desde este servidor. Prueba con otro video autorizado.'
     if any(term in detail for term in ('requested format', 'no video formats')):
@@ -275,7 +309,7 @@ def download_media(url, format_type, directory, update, logger, *, max_video_hei
     if format_type == 'mp4':
         options['merge_output_format'] = 'mkv'
 
-    with YoutubeDL(options) as downloader:
+    with YouTubeDownloader(options) as downloader:
         if format_type == 'mp4':
             downloader.format_selector = lambda context: choose_video_formats(downloader, context, max_video_height, quality)
         try:

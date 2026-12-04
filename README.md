@@ -116,7 +116,8 @@ La casilla recoge tu declaración de permiso. El servidor la exige para consulta
 
 - Abre la URL HTTPS en una ventana privada y comprueba que se muestra directamente la aplicación.
 - Prueba una descarga corta con un video autorizado. En las herramientas de red del navegador, comprueba que `/api/preview`, `/api/start-download` y la entrega usan el mismo host que el frontend. Comprueba que MP4 ofrezca como máximo 720p y que otro perfil del navegador reciba un 404 al abrir el enlace de descarga.
-- Consulta **Logs** y **Metrics** en Render para detectar problemas de extracción, CPU o memoria. Una restricción de YouTube debe mantenerse aunque el video figure en la lista autorizada.
+- En **Logs** de Render, busca `yt-dlp instalado:` después del arranque y compara la versión con la de `backend/requirements.txt`. El registro de compilación también muestra la versión instalada. [Registros de Render](https://render.com/docs/logging)
+- Un HTTP 429 de YouTube interrumpe la solicitud y pausa las nuevas consultas y descargas al origen. La API devuelve `Retry-After` mientras dure la pausa. Si YouTube solicita iniciar sesión o bloquea el acceso, el procesamiento termina con un mensaje de acceso restringido. Consulta **Logs** y **Metrics** para revisar el comportamiento del servicio.
 
 El Blueprint admite una conversión activa y hasta dos tareas entre ejecución y espera. Los archivos caducan a los 15 minutos y se limpian cada 30 segundos. Gunicorn usa un proceso con cuatro hilos para compartir el registro de tareas. Render Free dispone de CPU y RAM limitadas, suspende el servicio tras 15 minutos de inactividad y usa almacenamiento efímero. Valida allí la disponibilidad de YouTube y el rendimiento real a 720p. [Limitaciones del plan Free](https://render.com/docs/free)
 

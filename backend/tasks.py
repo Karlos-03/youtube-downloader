@@ -1,14 +1,16 @@
 import os
 import sys
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
+from math import ceil
 from pathlib import Path
 from shutil import disk_usage, rmtree
 from threading import Event, Lock, Thread
 from time import monotonic, sleep, time
 from uuid import UUID, uuid4
 
-from media import FORMATS, MAX_SOURCE_BYTES, MediaError, download_media
+from media import FORMATS, MAX_SOURCE_BYTES, MediaError, YouTubeRateLimit, download_media
 from worker import INTERNAL_ERROR, MediaWorker, execute_download
 
 
@@ -46,6 +48,7 @@ class DownloadTasks:
         self.worker_command = [sys.executable, '-m', 'worker']
         self.tasks: dict[UUID, Task] = {}
         self.lock = Lock()
+        self.youtube_retry_at = 0
         self.closed = Event()
         self.executor = ThreadPoolExecutor(max_workers=config['DOWNLOAD_WORKERS'], thread_name_prefix='download')
         self.cleaner = Thread(target=self.cleanup_periodically, name='download-cleanup', daemon=True)
@@ -53,6 +56,23 @@ class DownloadTasks:
 
     def directory(self, task_id):
         return self.folder / f'{TASK_PREFIX}{task_id}'
+
+    def check_youtube(self):
+        with self.lock:
+            remaining = ceil(self.youtube_retry_at - monotonic())
+        if remaining > 0:
+            raise YouTubeRateLimit(remaining)
+
+    @contextmanager
+    def youtube_request(self):
+        self.check_youtube()
+        try:
+            yield
+        except YouTubeRateLimit as exc:
+            with self.lock:
+                self.youtube_retry_at = max(self.youtube_retry_at, monotonic() + exc.retry_after)
+            self.logger.warning('YouTube respondió con HTTP 429. Pausa de %s s aplicada.', exc.retry_after)
+            raise
 
     def submit(self, url, format_type, quality=None, *, owner=None):
         with self.lock:
@@ -157,16 +177,17 @@ class DownloadTasks:
             def update(status, progress, transfer=None):
                 self.update_progress(task_id, status, progress, transfer)
 
-            if self.inline_tests:
-                filename = execute_download(payload, update, self.logger, download_media)
-            else:
-                worker = MediaWorker(self.worker_command)
-                with self.lock:
-                    cancelled = task.status == 'cancelando'
+            with self.youtube_request():
+                if self.inline_tests:
+                    filename = execute_download(payload, update, self.logger, download_media)
+                else:
+                    worker = MediaWorker(self.worker_command)
+                    with self.lock:
+                        cancelled = task.status == 'cancelando'
+                        if not cancelled:
+                            task.worker = worker
                     if not cancelled:
-                        task.worker = worker
-                if not cancelled:
-                    filename = worker.run(payload, update)
+                        filename = worker.run(payload, update)
             final_file = directory / f'archivo.{format_type}'
             if filename is None or not final_file.is_file() or final_file.stat().st_size == 0:
                 raise MediaError('No se generó el archivo solicitado.')

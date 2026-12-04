@@ -10,7 +10,8 @@ from yt_dlp.utils import DownloadError
 
 from media import (
     AUDIO_FORMAT, M4A_BITRATES, MAX_DURATION_SECONDS, MAX_SOURCE_BYTES, MP3_BITRATES, VIDEO_HEIGHTS,
-    audio_bitrate, choose_video_formats, inspect_youtube, positive_number, source_bytes, youtube_error_message,
+    YouTubeRateLimit, audio_bitrate, choose_video_formats, inspect_youtube, positive_number, source_bytes,
+    youtube_error_message,
 )
 
 
@@ -82,6 +83,8 @@ def thumbnail_url(value):
 def get_json(endpoint, params, headers=None):
     try:
         response = requests.get(endpoint, params=params, headers=headers, timeout=(3, 5), allow_redirects=False)
+        if response.status_code == 429:
+            raise YouTubeRateLimit.from_header(response.headers.get('Retry-After'))
         if response.status_code in (401, 403, 404) and headers is None:
             raise PreviewError('YouTube no ofrece una vista previa para este video.', 404)
         if response.status_code != 200:

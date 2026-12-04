@@ -10,7 +10,7 @@ from pathlib import Path
 
 from yt_dlp.utils import DownloadError
 
-from media import MediaError, download_media, youtube_error_message
+from media import MediaError, YouTubeRateLimit, download_media, youtube_error_message
 
 
 INTERNAL_ERROR = 'Ocurrió un error interno al procesar el archivo. Inténtalo de nuevo más tarde.'
@@ -107,6 +107,8 @@ class MediaWorker:
                 result = message
         if self.process.wait() or not result:
             raise RuntimeError('El proceso multimedia terminó sin un resultado válido.')
+        if 'retry_after' in result:
+            raise YouTubeRateLimit(result['retry_after'])
         if 'error' in result:
             raise MediaError(result['error'])
         return result['filename']
@@ -142,6 +144,9 @@ def main(download=download_media):
 
     try:
         filename = execute_download(payload, update, logger, download)
+    except YouTubeRateLimit as exc:
+        logger.warning('YouTube respondió HTTP 429. Pausa de %s s.', exc.retry_after)
+        publish(error=str(exc), retry_after=exc.retry_after)
     except MediaError as exc:
         logger.warning('%s', exc)
         publish(error=str(exc))

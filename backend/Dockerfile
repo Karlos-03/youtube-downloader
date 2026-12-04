@@ -19,7 +19,7 @@ WORKDIR /app
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 DOWNLOAD_DIR=/app/downloads HOSTED_MODE=1
 
 COPY backend/requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt && python -m pip check
+RUN pip install --no-cache-dir -r requirements.txt && python -m pip check && python -m yt_dlp --version
 COPY backend/app.py backend/media.py backend/preview.py backend/tasks.py backend/worker.py ./
 COPY --from=frontend /build/dist/ ./frontend/
 
@@ -30,4 +30,4 @@ RUN python -c 'from media import missing_tools; missing = missing_tools(); missi
 
 EXPOSE 10000
 # El registro en memoria se comparte entre los hilos de un solo proceso.
-CMD ["sh", "-c", "exec gunicorn --bind 0.0.0.0:${PORT:-10000} --workers 1 --worker-class gthread --threads 4 app:app"]
+CMD ["sh", "-c", "printf 'yt-dlp instalado: ' && python -m yt_dlp --version && exec gunicorn --bind 0.0.0.0:${PORT:-10000} --workers 1 --worker-class gthread --threads 4 app:app"]

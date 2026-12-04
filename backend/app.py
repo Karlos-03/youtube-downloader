@@ -8,7 +8,7 @@ from uuid import UUID
 from flask import Flask, jsonify, request, send_from_directory
 from flask_cors import CORS
 
-from media import FORMATS, M4A_BITRATES, MP3_BITRATES, VIDEO_HEIGHTS, missing_tools
+from media import FORMATS, M4A_BITRATES, MP3_BITRATES, VIDEO_HEIGHTS, YouTubeRateLimit, missing_tools
 from preview import PreviewCache, PreviewError, available_qualities, read_preview
 from tasks import DownloadTasks
 
@@ -163,6 +163,13 @@ def create_app(config=None):
     def payload_too_large(_error):
         return jsonify(error='La solicitud es demasiado grande.'), 413
 
+    @app.errorhandler(YouTubeRateLimit)
+    def upstream_rate_limit(error):
+        data = {'error': str(error)}
+        if request.endpoint == 'preview':
+            data['qualities'] = available_qualities(None, app.config['MAX_VIDEO_HEIGHT'])
+        return jsonify(data), 429, {'Retry-After': str(error.retry_after)}
+
     @app.errorhandler(500)
     def internal_error(_error):
         return jsonify(error='Ocurrió un error interno. Inténtalo de nuevo más tarde.'), 500
@@ -186,11 +193,16 @@ def create_app(config=None):
             return jsonify(error='Introduce un enlace válido a un video individual de YouTube.'), 400
         video_id = url.rsplit('=', 1)[1]
         inspect_tracks = request.method == 'POST'
+
+        def load_preview():
+            with tasks.youtube_request():
+                return read_preview(
+                    url, video_id, app.config['YOUTUBE_DATA_API_KEY'], inspect_tracks,
+                    app.config['MAX_VIDEO_HEIGHT'], app.logger,
+                )
+
         try:
-            return jsonify(previews.get((video_id, inspect_tracks), lambda: read_preview(
-                url, video_id, app.config['YOUTUBE_DATA_API_KEY'], inspect_tracks,
-                app.config['MAX_VIDEO_HEIGHT'], app.logger,
-            )))
+            return jsonify(previews.get((video_id, inspect_tracks), load_preview))
         except PreviewError as exc:
             return jsonify(error=str(exc), qualities=available_qualities(None, app.config['MAX_VIDEO_HEIGHT'])), exc.status
 
@@ -215,6 +227,7 @@ def create_app(config=None):
                 return jsonify(error='La resolución supera el límite configurado en el servidor.'), 400
         if data.get('download_permission_confirmed') is not True:
             return jsonify(error='Confirma que tienes permiso para descargar y convertir este video.'), 403
+        tasks.check_youtube()
         if missing_tools():
             return jsonify(error='El servidor de descargas no está disponible en este momento.'), 503
 
