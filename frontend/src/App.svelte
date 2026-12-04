@@ -117,7 +117,9 @@
   async function fetchApi(path, controller, options = {}) {
     const timeout = setTimeout(() => controller.abort(), 35_000);
     try {
-      const response = await fetch(`${apiBase}${path}`, { ...options, signal: controller.signal });
+      const response = await fetch(`${apiBase}${path}`, {
+        credentials: 'same-origin', ...options, signal: controller.signal,
+      });
       const data = options.method === 'HEAD' ? null : await response.json().catch(() => null);
       if (!response.ok || (options.method !== 'HEAD' && !data)) {
         const message = {

@@ -16,11 +16,11 @@ RUN apt-get update && \
 COPY --from=frontend /usr/local/bin/node /usr/local/bin/node
 
 WORKDIR /app
-ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 DOWNLOAD_DIR=/app/downloads PRIVATE_ACCESS_REQUIRED=1
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 DOWNLOAD_DIR=/app/downloads HOSTED_MODE=1
 
 COPY backend/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && python -m pip check
-COPY backend/app.py backend/media.py backend/preview.py backend/private_access.py backend/tasks.py backend/worker.py ./
+COPY backend/app.py backend/media.py backend/preview.py backend/tasks.py backend/worker.py ./
 COPY --from=frontend /build/dist/ ./frontend/
 
 RUN useradd --system --user-group --no-create-home downloader && \

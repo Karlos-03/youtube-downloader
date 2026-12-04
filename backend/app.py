@@ -1,15 +1,15 @@
 import os
 import re
 from pathlib import Path
+from secrets import token_urlsafe
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
-from flask import Flask, g, jsonify, request, send_from_directory
+from flask import Flask, jsonify, request, send_from_directory
 from flask_cors import CORS
 
 from media import FORMATS, M4A_BITRATES, MP3_BITRATES, VIDEO_HEIGHTS, missing_tools
 from preview import PreviewCache, PreviewError, available_qualities, read_preview
-from private_access import configure_private_access
 from tasks import DownloadTasks
 
 
@@ -18,6 +18,7 @@ YOUTUBE_HOSTS = {
     'youtu.be', 'www.youtu.be', 'www.youtube-nocookie.com', 'youtube-nocookie.com',
 }
 VIDEO_ID = re.compile(r'[A-Za-z0-9_-]{11}')
+VISITOR_ID = re.compile(r'[A-Za-z0-9_-]{43}')
 DEFAULT_ORIGINS = 'http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173'
 DOWNLOAD_SETTINGS = {
     'DOWNLOAD_WORKERS': (2, 1, 4),
@@ -71,12 +72,13 @@ def youtube_video_url(value):
 
 def create_app(config=None):
     app = Flask(__name__, static_folder=None)
+    on_render = os.environ.get('RENDER') == 'true'
     app.config.from_mapping(
         MAX_CONTENT_LENGTH=4096,
         DOWNLOAD_DIR=Path(__file__).resolve().parent / 'downloads',
         FRONTEND_DIST=Path(__file__).resolve().parent / 'frontend',
-        PRIVATE_ACCESS=os.environ.get('RENDER') == 'true' or os.environ.get('PRIVATE_ACCESS_REQUIRED') == '1',
-        CORS_ORIGINS=os.environ.get('CORS_ORIGINS', '' if os.environ.get('RENDER') == 'true' else DEFAULT_ORIGINS),
+        HOSTED_MODE=on_render or os.environ.get('HOSTED_MODE') == '1',
+        CORS_ORIGINS=os.environ.get('CORS_ORIGINS', DEFAULT_ORIGINS),
         YOUTUBE_DATA_API_KEY=os.environ.get('YOUTUBE_DATA_API_KEY', '').strip(),
         YOUTUBE_AUTHORIZED_VIDEO_IDS=frozenset(
             value.strip() for value in os.environ.get('YOUTUBE_AUTHORIZED_VIDEO_IDS', '').split(',')
@@ -92,10 +94,52 @@ def create_app(config=None):
     if not app.config['DOWNLOAD_WORKERS'] <= app.config['MAX_PENDING_TASKS'] <= app.config['MAX_TRACKED_TASKS']:
         raise ValueError('Configura DOWNLOAD_WORKERS <= MAX_PENDING_TASKS <= MAX_TRACKED_TASKS.')
 
-    if app.config['PRIVATE_ACCESS']:
-        configure_private_access(app)
+    hosted = app.config['HOSTED_MODE']
+    if hosted:
+        frontend = app.config['FRONTEND_DIST']
+        if not (frontend / 'index.html').is_file():
+            raise ValueError('No se encontró el frontend compilado para el servicio.')
 
-    origins = [] if app.config['PRIVATE_ACCESS'] else [
+        @app.before_request
+        def reject_cross_origin_post():
+            if request.method != 'POST':
+                return None
+            origin = request.headers.get('Origin')
+            expected_origin = 'https://' + request.host if on_render else request.host_url.rstrip('/')
+            if request.headers.get('Sec-Fetch-Site') in {'same-site', 'cross-site'} or (
+                origin is not None and origin != expected_origin
+            ):
+                return jsonify(error='La solicitud debe proceder de la aplicación.'), 403
+
+        @app.get('/')
+        def index():
+            response = send_from_directory(frontend, 'index.html')
+            if visitor_id() is None:
+                set_visitor_cookie(response, token_urlsafe(32))
+            return response
+
+        @app.get('/assets/<path:filename>')
+        def assets(filename):
+            return send_from_directory(frontend / 'assets', filename)
+
+        @app.get('/descarga.svg')
+        def favicon():
+            return send_from_directory(frontend, 'descarga.svg')
+
+    def secure_cookie():
+        return on_render or request.is_secure
+
+    def cookie_name():
+        return '__Host-download_visitor' if secure_cookie() else 'download_visitor'
+
+    def visitor_id():
+        value = request.cookies.get(cookie_name(), '') if hosted else ''
+        return value if VISITOR_ID.fullmatch(value) else None
+
+    def set_visitor_cookie(response, value):
+        response.set_cookie(cookie_name(), value, httponly=True, secure=secure_cookie(), samesite='Lax')
+
+    origins = [] if hosted else [
         origin.strip() for origin in app.config['CORS_ORIGINS'].split(',') if origin.strip()
     ]
     if not all(re.fullmatch(r'https?://(?:\[[\da-fA-F:]+\]|[\w.-]+)(?::\d+)?', origin) for origin in origins):
@@ -114,7 +158,7 @@ def create_app(config=None):
 
     @app.after_request
     def disable_api_cache(response):
-        if app.config['PRIVATE_ACCESS'] or request.path.startswith('/api/'):
+        if hosted or request.path.startswith('/api/'):
             response.cache_control.no_store = True
             response.headers['X-Content-Type-Options'] = 'nosniff'
         return response
@@ -157,7 +201,7 @@ def create_app(config=None):
         url = youtube_video_url(data.get('url'))
         if not url:
             return jsonify(error='Introduce un enlace válido a un video individual de YouTube.'), 400
-        if app.config['PRIVATE_ACCESS'] and url.rsplit('=', 1)[1] not in app.config['YOUTUBE_AUTHORIZED_VIDEO_IDS']:
+        if hosted and url.rsplit('=', 1)[1] not in app.config['YOUTUBE_AUTHORIZED_VIDEO_IDS']:
             return jsonify(error='Este video no está autorizado para descargar en este servicio.'), 403
         format_type = data.get('format')
         if not isinstance(format_type, str) or format_type not in FORMATS:
@@ -172,30 +216,35 @@ def create_app(config=None):
         if missing_tools():
             return jsonify(error='El servidor de descargas no está disponible en este momento.'), 503
 
-        task_id = tasks.submit(url, format_type, quality, owner=g.get('download_user'))
+        visitor = visitor_id()
+        owner = (visitor or token_urlsafe(32)) if hosted else None
+        task_id = tasks.submit(url, format_type, quality, owner=owner)
         if task_id is None:
             response = jsonify(error='El servidor de descargas está ocupado. Inténtalo más tarde.')
             response.headers['Retry-After'] = '30'
             return response, 429
-        return jsonify(task_id=str(task_id)), 202
+        response = jsonify(task_id=str(task_id))
+        if hosted and visitor is None:
+            set_visitor_cookie(response, owner)
+        return response, 202
 
     @app.get('/api/status/<uuid:task_id>')
     def get_status(task_id: UUID):
-        task = tasks.status(task_id, owner=g.get('download_user'))
+        task = tasks.status(task_id, owner=visitor_id())
         if task is None:
             return jsonify(error='La tarea no existe o ha caducado.'), 404
         return jsonify(task)
 
     @app.post('/api/cancel/<uuid:task_id>')
     def cancel_download(task_id: UUID):
-        status = tasks.cancel(task_id, owner=g.get('download_user'))
+        status = tasks.cancel(task_id, owner=visitor_id())
         if status is None:
             return jsonify(error='La tarea no existe o ha caducado.'), 404
         return jsonify(status=status), 202 if status == 'cancelando' else 200
 
     @app.get('/api/download/<uuid:task_id>')
     def download_file(task_id: UUID):
-        file = tasks.open_download(task_id, owner=g.get('download_user'))
+        file = tasks.open_download(task_id, owner=visitor_id())
         if file is None:
             return jsonify(error='El archivo ha caducado o ya no está disponible. Inicia otra descarga.'), 404
         path, filename, mimetype = file

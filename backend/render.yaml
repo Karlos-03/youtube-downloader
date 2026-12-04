@@ -7,14 +7,6 @@ services:
     dockerContext: .
     autoDeployTrigger: "off"
     envVars:
-      - key: APP_USER_1
-        sync: false
-      - key: APP_PASSWORD_1
-        sync: false
-      - key: APP_USER_2
-        sync: false
-      - key: APP_PASSWORD_2
-        sync: false
       - key: YOUTUBE_AUTHORIZED_VIDEO_IDS
         sync: false
       - key: DOWNLOAD_WORKERS

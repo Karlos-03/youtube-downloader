@@ -53,7 +53,7 @@ npm.cmd run dev -- --host 127.0.0.1 --port 5173 --strictPort
 | `DOWNLOAD_TTL_SECONDS` | Vigencia desde el fin de la tarea. Valor por defecto 900 segundos, rango 1–3600. |
 | `MAX_VIDEO_HEIGHT` | Altura máxima de MP4. Valor por defecto 1080 píxeles, rango 144–1080. |
 | `YOUTUBE_DATA_API_KEY` | Clave opcional de YouTube Data API v3. Actívala solo en el entorno del backend para obtener duración además de título, canal y miniatura. |
-| `YOUTUBE_AUTHORIZED_VIDEO_IDS` | IDs separados por comas de videos con permiso expreso de acceso y descarga. En el servicio privado también limita las tareas que pueden iniciarse. |
+| `YOUTUBE_AUTHORIZED_VIDEO_IDS` | IDs separados por comas de videos con permiso expreso de acceso y descarga. En Render y en el modo de alojamiento del contenedor (`HOSTED_MODE=1`), solo estos videos pueden iniciar una descarga. |
 
 Configura los límites antes de iniciar Flask o Gunicorn. Deben cumplir `DOWNLOAD_WORKERS <= MAX_PENDING_TASKS <= MAX_TRACKED_TASKS`. El límite de altura se aplica al archivo que se entrega, incluso cuando el video de origen requiere reducir su resolución.
 
@@ -73,9 +73,9 @@ npm.cmd run preview
 
 Vite genera `frontend/dist` con rutas relativas para sus recursos. Si frontend y backend se alojan en dominios distintos, configura la URL HTTPS de la API con `VITE_API_BASE_URL` al compilar y el origen del frontend con `CORS_ORIGINS` en el backend. La compilación de producción rechaza direcciones de loopback. Para un solo dominio, dirige `/api` a Flask desde el proxy de ese alojamiento. En la interfaz, **Limpiar** restablece el formulario y detiene el seguimiento. Las tareas ya aceptadas por el servidor siguen su curso.
 
-## Publicación privada en Render Free
+## Publicación en Render Free
 
-Render construye el frontend con `VITE_API_BASE_URL=/api` y Gunicorn sirve la interfaz, la API y los archivos en la misma dirección HTTPS. La autenticación HTTP Basic usa el diálogo del navegador para las dos cuentas. Cada cuenta accede únicamente a sus propias tareas. La configuración de Windows conserva sus límites y su inicio habitual.
+Render construye el frontend con `VITE_API_BASE_URL=/api` y Gunicorn sirve la interfaz, la API y los archivos en la misma dirección HTTPS. Cualquiera que abra la URL puede usar la aplicación sin iniciar sesión. Una cookie anónima vincula cada tarea al navegador que la inició y permite consultar el progreso, cancelar y recibir el archivo. La configuración de Windows conserva sus límites y su inicio habitual.
 
 ### 1. Subir a un repositorio privado de GitHub
 
@@ -91,7 +91,7 @@ $git = '.\.tools\mingit-2.56.1\ucrt64\bin\git.exe'
 Comprueba que la lista excluya credenciales, `.tools`, `.venv`, `node_modules`, `.local`, registros y descargas. Cuando esté correcta, sustituye `TU_USUARIO` y `TU_REPO_PRIVADO` en estos comandos. La rama local de recuperación se queda en tu equipo.
 
 ```powershell
-& $git commit -m "Preparar YouTube Downloader privado para Render"
+& $git commit -m "Preparar YouTube Downloader para Render"
 & $git remote add render-github https://github.com/TU_USUARIO/TU_REPO_PRIVADO.git
 & $git remote get-url render-github
 & $git push -u render-github main
@@ -103,15 +103,15 @@ Si MinGit te solicita usuario y contraseña para HTTPS, usa tu usuario de GitHub
 
 1. En Render, conecta GitHub desde **Account Settings → Git Deployment Credentials**. En el selector de repositorios de la aplicación de Render, concede acceso únicamente al repositorio privado de YouTube Downloader. [Conectar GitHub a Render](https://render.com/docs/git-provider)
 2. Ve a **New → Blueprint**, conecta ese repositorio, selecciona `main` y escribe `backend/render.yaml` en **Blueprint Path**. Comprueba que la vista previa muestre un solo **Web Service**, runtime **Docker** y plan **Free**. El contexto de compilación es la raíz del repositorio y el Dockerfile es `./backend/Dockerfile`. [Crear un Blueprint](https://render.com/docs/infrastructure-as-code)
-3. En el formulario de secretos configura `APP_USER_1`, `APP_PASSWORD_1`, `APP_USER_2` y `APP_PASSWORD_2`. Usa nombres distintos con letras, números, puntos, guiones o guiones bajos. Genera con tu gestor de contraseñas una contraseña aleatoria y distinta de al menos 24 caracteres ASCII sin espacios por cuenta. Comparte cada contraseña solo con su titular. En `YOUTUBE_AUTHORIZED_VIDEO_IDS` introduce los IDs autorizados separados por comas, como se muestran en las URLs, con permiso de descarga desde el servicio. Guarda los valores únicamente en Render. [Variables de Blueprint](https://render.com/docs/blueprint-spec)
+3. En el formulario del Blueprint, configura `YOUTUBE_AUTHORIZED_VIDEO_IDS` con los IDs de los videos que tienes permiso de descargar desde el servicio, separados por comas. Si la lista está vacía, la aplicación puede mostrar vistas previas y rechaza las solicitudes de descarga. [Variables de Blueprint](https://render.com/docs/blueprint-spec)
 4. Aplica el Blueprint solo cuando quieras iniciar el primer despliegue. Después, en **Settings** del Blueprint, selecciona **Auto Sync → No** para controlar también cuándo se aplican cambios del YAML. Para publicar código posterior, usa **Manual Deploy → Deploy latest commit** en el servicio. Puedes añadir `YOUTUBE_DATA_API_KEY` en **Environment** si quieres habilitar la consulta de duración por Data API. [Configuración de Blueprint](https://render.com/docs/infrastructure-as-code), [Despliegue manual](https://render.com/docs/deploys)
 
-Si reutilizas un servicio existente de este proyecto, ingresa los secretos en **Environment** y borra cualquier ruta de health check HTTP anterior para usar la comprobación TCP. `/api/health` requiere autenticación igual que el resto de la API. [Comprobaciones de Render](https://render.com/docs/health-checks)
+Si reutilizas un servicio existente de este proyecto, conserva `YOUTUBE_AUTHORIZED_VIDEO_IDS` en **Environment** y elimina las cuatro variables de usuarios y contraseñas de la versión anterior. Para la comprobación de salud puedes usar TCP o la ruta pública `/api/health`. [Comprobaciones de Render](https://render.com/docs/health-checks)
 
 ### 3. Comprobar el primer despliegue
 
-- Abre la URL HTTPS en una ventana privada. Comprueba que se soliciten credenciales y que una contraseña incorrecta no permita ver la página. Verifica ambas cuentas en sesiones de navegador separadas.
-- Abre la app y prueba una descarga corta con un video autorizado. En las herramientas de red del navegador, comprueba que `/api/preview`, `/api/start-download` y la entrega usan el mismo host que el frontend. Comprueba que MP4 ofrezca como máximo 720p y que la segunda cuenta no pueda abrir el enlace de descarga de la primera.
+- Abre la URL HTTPS en una ventana privada y comprueba que se muestra directamente la aplicación.
+- Prueba una descarga corta con un video autorizado. En las herramientas de red del navegador, comprueba que `/api/preview`, `/api/start-download` y la entrega usan el mismo host que el frontend. Comprueba que MP4 ofrezca como máximo 720p y que otro perfil del navegador reciba un 404 al abrir el enlace de descarga.
 - Consulta **Logs** y **Metrics** en Render para detectar problemas de extracción, CPU o memoria. Una restricción de YouTube debe mantenerse aunque el video figure en la lista autorizada.
 
 El Blueprint admite una conversión activa y hasta dos tareas entre ejecución y espera. Los archivos caducan a los 15 minutos y se limpian cada 30 segundos. Gunicorn usa un proceso con cuatro hilos para compartir el registro de tareas. Render Free dispone de CPU y RAM limitadas, suspende el servicio tras 15 minutos de inactividad y usa almacenamiento efímero. Valida allí la disponibilidad de YouTube y el rendimiento real a 720p. [Limitaciones del plan Free](https://render.com/docs/free)
